@@ -1,6 +1,7 @@
 // The example projects. Each one is ordinary TwinCAT-style Structured Text;
 // those with a machine come with a read-only I/O list the machine is wired to.
 
+import { batteryScene } from './scenes/battery'
 import { crossingScene } from './scenes/crossing'
 import { motorScene } from './scenes/motor'
 import type { SceneDef } from './scenes/scene'
@@ -19,7 +20,7 @@ export interface Example {
   scope: string[]
 }
 
-export const SCENES: SceneDef<any>[] = [crossingScene, sorterScene, tankScene, motorScene]
+export const SCENES: SceneDef<any>[] = [crossingScene, sorterScene, tankScene, motorScene, batteryScene]
 export const sceneById = (id: string | undefined) => SCENES.find(s => s.id === id)
 
 const BLINKER = `PROGRAM MAIN
@@ -471,6 +472,168 @@ TcUnit.RUN();
 END_PROGRAM
 `
 
+export const BATTERY_HMI = `// Everything the control room sees and sets.
+VAR_GLOBAL
+    // set by the operator
+    fStartLevel       : REAL := 70.0;   // the duty pump starts above this level, %
+    fStopLevel        : REAL := 30.0;   // the pumps stop below this level, %
+    fHighLevel        : REAL := 85.0;   // the standby pump joins above this level, %
+    bAuto             : BOOL := TRUE;   // automatic level control
+    bManualA          : BOOL;           // run P-101A by hand (only when bAuto is FALSE)
+    bManualB          : BOOL;           // run P-101B by hand (only when bAuto is FALSE)
+    bReset            : BOOL;           // reset faults and the shutdown; the PLC clears it again
+
+    // shown to the operator
+    fLevel            : REAL;           // drum level, %
+    fInflow           : REAL;           // from the wells, m3/h
+    fOutflow          : REAL;           // to treatment, m3/h
+    fPressure         : REAL;           // discharge pressure, bar
+    fTotalOut         : LREAL;          // pumped since start, m3
+    eDuty             : E_Duty;         // the pump that starts first
+    bShutdown         : BOOL;           // high-high level: the inlet valve is closed
+
+    // alarms
+    bAlmLevelHigh     : BOOL;           // level above the high limit
+    bAlmLevelHighHigh : BOOL;           // high-high level shutdown is active
+    bAlmLevelLow      : BOOL;           // level below 10 %
+    bAlmPumpAFault    : BOOL;           // P-101A tripped or did not start
+    bAlmPumpBFault    : BOOL;           // P-101B tripped or did not start
+END_VAR
+`
+
+const BATTERY_PUMP = `TYPE E_Duty : (PumpA, PumpB); END_TYPE
+
+// One transfer pump: start command, fail-to-start supervision, statistics.
+FUNCTION_BLOCK FB_Pump
+VAR_INPUT
+    bStartCmd : BOOL;     // the sequence wants this pump to run
+    bRunning  : BOOL;     // run feedback from the starter
+    bTripped  : BOOL;     // the motor protection has tripped
+    bReset    : BOOL;     // clears a latched fault
+    fDt       : LREAL;    // seconds per cycle
+END_VAR
+VAR_OUTPUT
+    bStart    : BOOL;     // output to the starter
+    bFault    : BOOL;     // latched: tripped, or no run feedback in time
+    nStarts   : UDINT;
+    fRunHours : LREAL;
+END_VAR
+VAR
+    fbNoFeedback : TON;   // time allowed for the run feedback
+    fbStarted    : R_TRIG;
+END_VAR
+
+IF bReset AND NOT bTripped THEN
+    bFault := FALSE;
+END_IF
+
+bStart := bStartCmd AND NOT bFault;
+
+fbNoFeedback(IN := bStart AND NOT bRunning, PT := T#3S);
+IF bTripped OR fbNoFeedback.Q THEN
+    bFault := TRUE;
+    bStart := FALSE;
+END_IF
+
+fbStarted(CLK := bRunning);
+IF fbStarted.Q THEN
+    nStarts := nStarts + 1;
+END_IF
+IF bRunning THEN
+    fRunHours := fRunHours + fDt / 3600.0;
+END_IF
+END_FUNCTION_BLOCK
+`
+
+const BATTERY_MAIN = `PROGRAM MAIN
+VAR
+    fbPumpA      : FB_Pump;
+    fbPumpB      : FB_Pump;
+    bDutyDemand  : BOOL;      // level control wants the duty pump
+    bLagDemand   : BOOL;      // level control wants the standby pump as well
+    fbPumpedDown : F_TRIG;
+    bCmdA        : BOOL;
+    bCmdB        : BOOL;
+    fDt          : LREAL;     // seconds per cycle
+END_VAR
+
+fDt := UDINT_TO_LREAL(_TaskInfo[1].CycleTime) * 1.0E-7;
+
+// 1. Scale the analog inputs to engineering units.
+fLevel    := F_Scale(nLevelRaw, 0.0, 100.0);
+fInflow   := F_Scale(nInflowRaw, 0.0, 200.0);
+fOutflow  := F_Scale(nOutflowRaw, 0.0, 400.0);
+fPressure := F_Scale(nPressureRaw, 0.0, 16.0);
+
+// 2. Level control with hysteresis: start high, stop low.
+IF fLevel >= fStartLevel THEN
+    bDutyDemand := TRUE;
+ELSIF fLevel <= fStopLevel THEN
+    bDutyDemand := FALSE;
+END_IF
+IF fLevel >= fHighLevel THEN
+    bLagDemand := TRUE;
+ELSIF fLevel <= fStopLevel THEN
+    bLagDemand := FALSE;
+END_IF
+
+// 3. High-high level closes the inlet. It stays closed until the level is
+//    back below the high limit and the operator has reset it.
+IF bLevelSwitchHH OR fLevel >= 95.0 THEN
+    bShutdown := TRUE;
+END_IF
+IF bReset AND fLevel < fHighLevel AND NOT bLevelSwitchHH THEN
+    bShutdown := FALSE;
+END_IF
+bInletValveOpen := NOT bShutdown;
+
+// 4. Duty and standby swap after every pump-down, so both pumps wear evenly.
+//    A faulted duty pump hands over at once.
+fbPumpedDown(CLK := bDutyDemand);
+IF fbPumpedDown.Q THEN
+    IF eDuty = E_Duty.PumpA THEN
+        eDuty := E_Duty.PumpB;
+    ELSE
+        eDuty := E_Duty.PumpA;
+    END_IF
+END_IF
+IF eDuty = E_Duty.PumpA AND fbPumpA.bFault AND NOT fbPumpB.bFault THEN
+    eDuty := E_Duty.PumpB;
+ELSIF eDuty = E_Duty.PumpB AND fbPumpB.bFault AND NOT fbPumpA.bFault THEN
+    eDuty := E_Duty.PumpA;
+END_IF
+
+// 5. Start commands.
+IF bAuto THEN
+    bCmdA := (bDutyDemand AND eDuty = E_Duty.PumpA) OR (bLagDemand AND eDuty = E_Duty.PumpB);
+    bCmdB := (bDutyDemand AND eDuty = E_Duty.PumpB) OR (bLagDemand AND eDuty = E_Duty.PumpA);
+ELSE
+    bCmdA := bManualA;
+    bCmdB := bManualB;
+END_IF
+IF fLevel < 5.0 THEN        // never run a pump dry
+    bCmdA := FALSE;
+    bCmdB := FALSE;
+END_IF
+
+fbPumpA(bStartCmd := bCmdA, bRunning := bPumpARunning, bTripped := bPumpATripped, bReset := bReset, fDt := fDt);
+fbPumpB(bStartCmd := bCmdB, bRunning := bPumpBRunning, bTripped := bPumpBTripped, bReset := bReset, fDt := fDt);
+bPumpAStart := fbPumpA.bStart;
+bPumpBStart := fbPumpB.bStart;
+
+// 6. Totals and alarms.
+fTotalOut := fTotalOut + fOutflow * fDt / 3600.0;
+
+bAlmLevelHigh     := fLevel >= fHighLevel;
+bAlmLevelHighHigh := bShutdown;
+bAlmLevelLow      := fLevel < 10.0;
+bAlmPumpAFault    := fbPumpA.bFault;
+bAlmPumpBFault    := fbPumpB.bFault;
+
+bReset := FALSE;            // the reset button is a one-shot
+END_PROGRAM
+`
+
 const BLANK = `PROGRAM MAIN
 VAR
     nCycles : UDINT;
@@ -498,6 +661,12 @@ export const EXAMPLES: Example[] = [
     scene: tankScene,
     files: [{ name: 'MAIN', text: TANK }, { name: 'F_Scale', text: TANK_SCALE }],
     scope: ['MAIN.fLevel', 'MAIN.fTemp', 'GVL_IO.bValveFill', 'GVL_IO.bHeater', 'GVL_IO.bValveDrain'],
+  },
+  {
+    id: 'battery', title: 'Pump station', blurb: 'Duty and standby pumps, a shutdown, alarms',
+    scene: batteryScene,
+    files: [{ name: 'MAIN', text: BATTERY_MAIN }, { name: 'FB_Pump', text: BATTERY_PUMP }, { name: 'F_Scale', text: TANK_SCALE }, { name: 'GVL_HMI', text: BATTERY_HMI }],
+    scope: ['GVL_HMI.fLevel', 'GVL_HMI.fInflow', 'GVL_HMI.fOutflow', 'GVL_IO.bPumpAStart', 'GVL_IO.bPumpBStart'],
   },
   {
     id: 'motor', title: 'Motor starter', blurb: 'The seal-in circuit, in three lines',

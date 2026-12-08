@@ -13,7 +13,12 @@ export interface SceneIo {
 
 export interface Goal { text: string; done: boolean }
 
+/** A value of the simulated plant itself (not of the PLC) that the gateway shows as a tag. */
+export interface SimTag { name: string; type: 'BOOL' | 'REAL'; comment?: string; get: () => boolean | number; set?: (v: any) => void }
+
 export interface SceneModel {
+  /** Optional handles on the plant for the gateway. */
+  simTags?(): SimTag[]
   reset(): void
   /** Advance by one PLC cycle: read outputs, move the machine, write inputs. */
   step(dtMs: number, io: SceneIo): void

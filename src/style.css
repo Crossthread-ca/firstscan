@@ -394,6 +394,19 @@ button { cursor: pointer; }
 .sc-float { fill: var(--metal-2); stroke: var(--metal-ink); stroke-width: 1; }
 .sc-float.on { fill: #ef4444; }
 
+/* drawing vocabulary used by the pump station */
+.sc-water.oil, .sc-stream.oil { fill: #7a6a52; }
+.sc-pipe.thin { stroke-width: 5; }
+.sc-arrow { fill: none; stroke: var(--metal-ink); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.sc-setmark { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+.sc-valve.shut { fill: #ef4444; }
+.sc-pump .casing { fill: var(--metal); stroke: var(--metal-ink); stroke-width: 1.8; }
+.sc-pump .impeller { fill: var(--metal-ink); }
+.sc-pump.running .casing { fill: #22c55e; } .sc-pump.running .impeller { fill: #fff; }
+.sc-pump.tripped .casing { fill: #ef4444; } .sc-pump.tripped .impeller { fill: #fff; }
+.sc-pump.sc-click:hover .casing { stroke: var(--ink); stroke-width: 2.4; }
+
+
 /* ───────── lower panel: watch, scope, messages ───────── */
 .tools-card { flex: 1 1 0; }
 .tool-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }

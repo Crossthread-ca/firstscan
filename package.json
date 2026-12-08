@@ -5,17 +5,19 @@
   "description": "Run, check and test TwinCAT-style Structured Text without a PLC: in the browser, from one HTML file, or on the command line.",
   "scripts": {
     "dev": "vite --port 5190",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --config vite.gateway.config.ts --outDir ../../../dist/gateway --logLevel warn",
     "build:single": "VITE_SINGLE=1 vite build && mv dist-single/index.html dist-single/firstscan.html",
     "build:cli": "vite build --ssr src/cli/bin.ts --outDir dist-cli --logLevel warn",
-    "prepare": "npm run build:cli",
+    "prepare": "npm run build:cli && npm run build:gateway",
     "preview": "vite preview --port 5191",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "build:gateway": "vite build --config vite.gateway.config.ts --logLevel warn"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
     "playwright-core": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
@@ -35,7 +37,8 @@
     "@fontsource-variable/manrope": "^5.3.2",
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
-    "fflate": "^0.8.4"
+    "fflate": "^0.8.4",
+    "ws": "^8.23.1"
   },
   "keywords": [
     "plc",
@@ -56,6 +59,7 @@
   "files": [
     "bin",
     "dist-cli",
+    "dist-gateway",
     "README.md",
     "LICENSE"
   ],

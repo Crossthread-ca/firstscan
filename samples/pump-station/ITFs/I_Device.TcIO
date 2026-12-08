@@ -1,17 +1,17 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
-  <Itf Name="I_Device" Id="{f1257ca4-0000-4000-8000-00000000000e}">
+  <Itf Name="I_Device" Id="{f1257ca4-0000-4000-8000-000000000014}">
     <Declaration><![CDATA[INTERFACE I_Device
 ]]></Declaration>
-    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000000f}">
+    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-000000000015}">
       <Declaration><![CDATA[METHOD Switch
 VAR_INPUT
     bOn : BOOL;
 END_VAR]]></Declaration>
     </Method>
-    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-000000000010}">
+    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-000000000016}">
       <Declaration><![CDATA[PROPERTY Hours : REAL]]></Declaration>
-      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-000000000011}">
+      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-000000000017}">
         <Declaration><![CDATA[VAR
 END_VAR
 ]]></Declaration>

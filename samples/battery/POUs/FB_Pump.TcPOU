@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Pump" Id="{f1257ca4-0000-4000-8000-00000000000c}" SpecialFunc="None">
+    <Declaration><![CDATA[// One transfer pump: start command, fail-to-start supervision, statistics.
+FUNCTION_BLOCK FB_Pump
+VAR_INPUT
+    bStartCmd : BOOL;     // the sequence wants this pump to run
+    bRunning  : BOOL;     // run feedback from the starter
+    bTripped  : BOOL;     // the motor protection has tripped
+    bReset    : BOOL;     // clears a latched fault
+    fDt       : LREAL;    // seconds per cycle
+END_VAR
+VAR_OUTPUT
+    bStart    : BOOL;     // output to the starter
+    bFault    : BOOL;     // latched: tripped, or no run feedback in time
+    nStarts   : UDINT;
+    fRunHours : LREAL;
+END_VAR
+VAR
+    fbNoFeedback : TON;   // time allowed for the run feedback
+    fbStarted    : R_TRIG;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF bReset AND NOT bTripped THEN
+    bFault := FALSE;
+END_IF
+
+bStart := bStartCmd AND NOT bFault;
+
+fbNoFeedback(IN := bStart AND NOT bRunning, PT := T#3S);
+IF bTripped OR fbNoFeedback.Q THEN
+    bFault := TRUE;
+    bStart := FALSE;
+END_IF
+
+fbStarted(CLK := bRunning);
+IF fbStarted.Q THEN
+    nStarts := nStarts + 1;
+END_IF
+IF bRunning THEN
+    fRunHours := fRunHours + fDt / 3600.0;
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

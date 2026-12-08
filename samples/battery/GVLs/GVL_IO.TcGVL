@@ -1,0 +1,22 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-00000000000f}">
+    <Declaration><![CDATA[// Inputs and outputs of the pump station.
+// Analog values come in as raw counts: 0 .. 32767 covers the full range.
+VAR_GLOBAL
+    nLevelRaw       AT %I* : INT;    // drum level: 0 .. 32767 = 0 .. 100 %
+    nInflowRaw      AT %I* : INT;    // flow from the wells: 0 .. 32767 = 0 .. 200 m3/h
+    nOutflowRaw     AT %I* : INT;    // flow to treatment: 0 .. 32767 = 0 .. 400 m3/h
+    nPressureRaw    AT %I* : INT;    // discharge pressure: 0 .. 32767 = 0 .. 16 bar
+    bLevelSwitchHH  AT %I* : BOOL;   // hardwired high-high level switch
+    bPumpARunning   AT %I* : BOOL;   // run feedback from the starter of P-101A
+    bPumpBRunning   AT %I* : BOOL;   // run feedback from the starter of P-101B
+    bPumpATripped   AT %I* : BOOL;   // motor protection of P-101A has tripped
+    bPumpBTripped   AT %I* : BOOL;   // motor protection of P-101B has tripped
+    bPumpAStart     AT %Q* : BOOL;   // start command to P-101A
+    bPumpBStart     AT %Q* : BOOL;   // start command to P-101B
+    bInletValveOpen AT %Q* : BOOL;   // inlet shutdown valve: TRUE = open
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

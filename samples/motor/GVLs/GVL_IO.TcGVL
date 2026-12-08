@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
-  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-00000000000b}">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-000000000011}">
     <Declaration><![CDATA[// Inputs and outputs of the motor starter.
 // The machine on the right is wired to these names.
 VAR_GLOBAL

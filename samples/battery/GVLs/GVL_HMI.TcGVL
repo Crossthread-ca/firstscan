@@ -1,0 +1,33 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_HMI" Id="{f1257ca4-0000-4000-8000-00000000000e}">
+    <Declaration><![CDATA[// Everything the control room sees and sets.
+VAR_GLOBAL
+    // set by the operator
+    fStartLevel       : REAL := 70.0;   // the duty pump starts above this level, %
+    fStopLevel        : REAL := 30.0;   // the pumps stop below this level, %
+    fHighLevel        : REAL := 85.0;   // the standby pump joins above this level, %
+    bAuto             : BOOL := TRUE;   // automatic level control
+    bManualA          : BOOL;           // run P-101A by hand (only when bAuto is FALSE)
+    bManualB          : BOOL;           // run P-101B by hand (only when bAuto is FALSE)
+    bReset            : BOOL;           // reset faults and the shutdown; the PLC clears it again
+
+    // shown to the operator
+    fLevel            : REAL;           // drum level, %
+    fInflow           : REAL;           // from the wells, m3/h
+    fOutflow          : REAL;           // to treatment, m3/h
+    fPressure         : REAL;           // discharge pressure, bar
+    fTotalOut         : LREAL;          // pumped since start, m3
+    eDuty             : E_Duty;         // the pump that starts first
+    bShutdown         : BOOL;           // high-high level: the inlet valve is closed
+
+    // alarms
+    bAlmLevelHigh     : BOOL;           // level above the high limit
+    bAlmLevelHighHigh : BOOL;           // high-high level shutdown is active
+    bAlmLevelLow      : BOOL;           // level below 10 %
+    bAlmPumpAFault    : BOOL;           // P-101A tripped or did not start
+    bAlmPumpBFault    : BOOL;           // P-101B tripped or did not start
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

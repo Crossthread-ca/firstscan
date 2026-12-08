@@ -1,0 +1,72 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    ePhase     : E_Phase := E_Phase.CarsGreen;
+    ePhaseOld  : E_Phase := E_Phase.CarsGreen;
+    fbTime     : TON;              // time spent in the current phase
+    bRequest   : BOOL;             // somebody pressed the button
+    tMinGreen  : TIME := T#6S;     // the cars get at least this long
+    tWalk      : TIME := T#6S;     // green time for pedestrians
+    tClear     : TIME := T#5S;     // time for the last pedestrian to reach the kerb
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Remember the request until the pedestrians have had their green.
+IF bButton THEN
+    bRequest := TRUE;
+END_IF
+
+// fbTime.ET counts up from the moment a phase starts.
+fbTime(IN := TRUE, PT := T#1H);
+
+CASE ePhase OF
+    E_Phase.CarsGreen:
+        IF bRequest AND fbTime.ET >= tMinGreen THEN
+            ePhase := E_Phase.CarsYellow;
+        END_IF
+
+    E_Phase.CarsYellow:
+        IF fbTime.ET >= T#2S THEN
+            ePhase := E_Phase.ClearForPeople;
+        END_IF
+
+    E_Phase.ClearForPeople:
+        IF fbTime.ET >= T#2S THEN
+            ePhase := E_Phase.PeopleGreen;
+        END_IF
+
+    E_Phase.PeopleGreen:
+        bRequest := FALSE;
+        IF fbTime.ET >= tWalk THEN
+            ePhase := E_Phase.ClearForCars;
+        END_IF
+
+    E_Phase.ClearForCars:
+        IF fbTime.ET >= tClear THEN
+            ePhase := E_Phase.CarsRedYellow;
+        END_IF
+
+    E_Phase.CarsRedYellow:
+        IF fbTime.ET >= T#1S THEN
+            ePhase := E_Phase.CarsGreen;
+        END_IF
+END_CASE
+
+// A new phase restarts the timer.
+IF ePhase <> ePhaseOld THEN
+    fbTime(IN := FALSE);
+    ePhaseOld := ePhase;
+END_IF
+
+// The lamps follow from the phase alone, so two greens can never happen.
+bCarGreen  := ePhase = E_Phase.CarsGreen;
+bCarYellow := ePhase = E_Phase.CarsYellow OR ePhase = E_Phase.CarsRedYellow;
+bCarRed    := NOT bCarGreen AND ePhase <> E_Phase.CarsYellow;
+bPedGreen  := ePhase = E_Phase.PeopleGreen;
+bPedRed    := NOT bPedGreen;
+bWaitLamp  := bRequest;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

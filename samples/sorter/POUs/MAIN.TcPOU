@@ -1,0 +1,55 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000004}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR CONSTANT
+    QUEUE_MAX : INT := 7;     // room for eight boxes between the two points
+END_VAR
+VAR
+    fbArrived  : R_TRIG;      // a box reaches the measuring point
+    fbPassed   : F_TRIG;      // ... and has left it again
+    fbAtPusher : R_TRIG;      // a box reaches the pusher
+    bSawLarge  : BOOL;        // the upper beam was broken while this box went by
+    aQueue     : ARRAY[0..QUEUE_MAX] OF BOOL;   // boxes on their way: TRUE = large
+    nIn        : INT;         // where the next measured box is written
+    nOut       : INT;         // the box that reaches the pusher next
+    fbPush     : TP;          // keeps the pusher out long enough
+    nLarge     : UINT;
+    nSmall     : UINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bConveyor := bRun;
+
+// 1. Measure. A large box breaks both beams, a small one only the lower beam.
+fbArrived(CLK := bSensorBox);
+fbPassed(CLK := bSensorBox);
+IF fbArrived.Q THEN
+    bSawLarge := FALSE;
+END_IF
+IF bSensorBox AND bSensorLarge THEN
+    bSawLarge := TRUE;
+END_IF
+
+// 2. When the box has passed, put the result at the end of the queue.
+IF fbPassed.Q THEN
+    aQueue[nIn] := bSawLarge;
+    nIn := (nIn + 1) MOD (QUEUE_MAX + 1);
+END_IF
+
+// 3. The box at the pusher is the oldest one in the queue.
+fbAtPusher(CLK := bSensorPusher);
+fbPush(IN := fbAtPusher.Q AND aQueue[nOut], PT := T#450MS);
+IF fbAtPusher.Q THEN
+    IF aQueue[nOut] THEN
+        nLarge := nLarge + 1;
+    ELSE
+        nSmall := nSmall + 1;
+    END_IF
+    nOut := (nOut + 1) MOD (QUEUE_MAX + 1);
+END_IF
+
+bPusher := fbPush.Q;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

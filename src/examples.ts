@@ -1,0 +1,542 @@
+// The example projects. Each one is ordinary TwinCAT-style Structured Text;
+// those with a machine come with a read-only I/O list the machine is wired to.
+
+import { crossingScene } from './scenes/crossing'
+import { motorScene } from './scenes/motor'
+import type { SceneDef } from './scenes/scene'
+import { sorterScene } from './scenes/sorter'
+import { tankScene } from './scenes/tank'
+
+import type { ProjectFile } from './engine/loader'
+export type { ProjectFile }
+export interface Example {
+  id: string
+  title: string
+  blurb: string
+  scene?: SceneDef<any>
+  files: ProjectFile[]
+  /** Variables drawn in the scope when the example opens. */
+  scope: string[]
+}
+
+export const SCENES: SceneDef<any>[] = [crossingScene, sorterScene, tankScene, motorScene]
+export const sceneById = (id: string | undefined) => SCENES.find(s => s.id === id)
+
+const BLINKER = `PROGRAM MAIN
+VAR
+    fbClock  : TON;               // on-delay timer, used here as a clock
+    tHalf    : TIME := T#500MS;   // half a blink period
+    bLamp    : BOOL;              // switches over each time the clock fires
+    nBlinks  : UINT;              // how many times the lamp came on
+END_VAR
+
+// The timer restarts itself: when its output Q comes on,
+// the input IN drops for one cycle and the timing starts over.
+fbClock(IN := NOT fbClock.Q, PT := tHalf);
+
+IF fbClock.Q THEN
+    bLamp := NOT bLamp;
+    IF bLamp THEN
+        nBlinks := nBlinks + 1;
+    END_IF
+END_IF
+
+// Try it: change T#500MS to T#100MS while the program runs.
+// The lamp speeds up at once and nBlinks keeps counting.
+END_PROGRAM
+`
+
+const MOTOR = `PROGRAM MAIN
+VAR
+    bSafe    : BOOL;    // everything that must be TRUE before the motor may run
+    fbClock  : TON;     // clock for the blinking fault lamp
+    bBlink   : BOOL;
+END_VAR
+
+// Stop, emergency stop and overload are wired so that
+// a broken wire reads the same as "stop".
+bSafe := bStop AND bEStop AND NOT bOverload;
+
+// Seal-in circuit: Start switches the motor on,
+// and the motor's own state keeps it on after the button is released.
+bMotor := (bStart OR bMotor) AND bSafe;
+
+bLampRun := bMotor;
+
+// Fault lamp: blinking while the overload relay is tripped,
+// steady while the emergency stop is locked.
+fbClock(IN := NOT fbClock.Q, PT := T#300MS);
+IF fbClock.Q THEN
+    bBlink := NOT bBlink;
+END_IF
+bLampFault := (bOverload AND bBlink) OR NOT bEStop;
+END_PROGRAM
+`
+
+const CROSSING_TYPES = `TYPE E_Phase :
+(
+    CarsGreen,       // normal state: the cars drive
+    CarsYellow,
+    ClearForPeople,  // everyone has red while the last cars leave
+    PeopleGreen,
+    ClearForCars,    // everyone has red while the last pedestrians finish
+    CarsRedYellow
+);
+END_TYPE
+`
+
+const CROSSING = `PROGRAM MAIN
+VAR
+    ePhase     : E_Phase := E_Phase.CarsGreen;
+    ePhaseOld  : E_Phase := E_Phase.CarsGreen;
+    fbTime     : TON;              // time spent in the current phase
+    bRequest   : BOOL;             // somebody pressed the button
+    tMinGreen  : TIME := T#6S;     // the cars get at least this long
+    tWalk      : TIME := T#6S;     // green time for pedestrians
+    tClear     : TIME := T#5S;     // time for the last pedestrian to reach the kerb
+END_VAR
+
+// Remember the request until the pedestrians have had their green.
+IF bButton THEN
+    bRequest := TRUE;
+END_IF
+
+// fbTime.ET counts up from the moment a phase starts.
+fbTime(IN := TRUE, PT := T#1H);
+
+CASE ePhase OF
+    E_Phase.CarsGreen:
+        IF bRequest AND fbTime.ET >= tMinGreen THEN
+            ePhase := E_Phase.CarsYellow;
+        END_IF
+
+    E_Phase.CarsYellow:
+        IF fbTime.ET >= T#2S THEN
+            ePhase := E_Phase.ClearForPeople;
+        END_IF
+
+    E_Phase.ClearForPeople:
+        IF fbTime.ET >= T#2S THEN
+            ePhase := E_Phase.PeopleGreen;
+        END_IF
+
+    E_Phase.PeopleGreen:
+        bRequest := FALSE;
+        IF fbTime.ET >= tWalk THEN
+            ePhase := E_Phase.ClearForCars;
+        END_IF
+
+    E_Phase.ClearForCars:
+        IF fbTime.ET >= tClear THEN
+            ePhase := E_Phase.CarsRedYellow;
+        END_IF
+
+    E_Phase.CarsRedYellow:
+        IF fbTime.ET >= T#1S THEN
+            ePhase := E_Phase.CarsGreen;
+        END_IF
+END_CASE
+
+// A new phase restarts the timer.
+IF ePhase <> ePhaseOld THEN
+    fbTime(IN := FALSE);
+    ePhaseOld := ePhase;
+END_IF
+
+// The lamps follow from the phase alone, so two greens can never happen.
+bCarGreen  := ePhase = E_Phase.CarsGreen;
+bCarYellow := ePhase = E_Phase.CarsYellow OR ePhase = E_Phase.CarsRedYellow;
+bCarRed    := NOT bCarGreen AND ePhase <> E_Phase.CarsYellow;
+bPedGreen  := ePhase = E_Phase.PeopleGreen;
+bPedRed    := NOT bPedGreen;
+bWaitLamp  := bRequest;
+END_PROGRAM
+`
+
+const SORTER = `PROGRAM MAIN
+VAR CONSTANT
+    QUEUE_MAX : INT := 7;     // room for eight boxes between the two points
+END_VAR
+VAR
+    fbArrived  : R_TRIG;      // a box reaches the measuring point
+    fbPassed   : F_TRIG;      // ... and has left it again
+    fbAtPusher : R_TRIG;      // a box reaches the pusher
+    bSawLarge  : BOOL;        // the upper beam was broken while this box went by
+    aQueue     : ARRAY[0..QUEUE_MAX] OF BOOL;   // boxes on their way: TRUE = large
+    nIn        : INT;         // where the next measured box is written
+    nOut       : INT;         // the box that reaches the pusher next
+    fbPush     : TP;          // keeps the pusher out long enough
+    nLarge     : UINT;
+    nSmall     : UINT;
+END_VAR
+
+bConveyor := bRun;
+
+// 1. Measure. A large box breaks both beams, a small one only the lower beam.
+fbArrived(CLK := bSensorBox);
+fbPassed(CLK := bSensorBox);
+IF fbArrived.Q THEN
+    bSawLarge := FALSE;
+END_IF
+IF bSensorBox AND bSensorLarge THEN
+    bSawLarge := TRUE;
+END_IF
+
+// 2. When the box has passed, put the result at the end of the queue.
+IF fbPassed.Q THEN
+    aQueue[nIn] := bSawLarge;
+    nIn := (nIn + 1) MOD (QUEUE_MAX + 1);
+END_IF
+
+// 3. The box at the pusher is the oldest one in the queue.
+fbAtPusher(CLK := bSensorPusher);
+fbPush(IN := fbAtPusher.Q AND aQueue[nOut], PT := T#450MS);
+IF fbAtPusher.Q THEN
+    IF aQueue[nOut] THEN
+        nLarge := nLarge + 1;
+    ELSE
+        nSmall := nSmall + 1;
+    END_IF
+    nOut := (nOut + 1) MOD (QUEUE_MAX + 1);
+END_IF
+
+bPusher := fbPush.Q;
+END_PROGRAM
+`
+
+const TANK_SCALE = `// Turns the raw counts of an analog input into a real-world value.
+FUNCTION F_Scale : REAL
+VAR_INPUT
+    nRaw : INT;     // 0 .. 32767 from the terminal
+    fMin : REAL;    // value at 0
+    fMax : REAL;    // value at 32767
+END_VAR
+F_Scale := fMin + INT_TO_REAL(nRaw) * (fMax - fMin) / 32767.0;
+END_FUNCTION
+`
+
+const TANK = `TYPE E_Step : (Idle, Filling, Heating, Draining, Done); END_TYPE
+
+PROGRAM MAIN
+VAR
+    eStep     : E_Step;
+    fLevel    : REAL;            // percent
+    fTemp     : REAL;            // degrees C
+    fbStart   : R_TRIG;
+    fLevelSet : REAL := 80.0;
+    fTempSet  : REAL := 60.0;
+    nBatches  : UINT;
+END_VAR
+
+fLevel := F_Scale(nLevelRaw, 0.0, 100.0);
+fTemp  := F_Scale(nTempRaw, 0.0, 100.0);
+fbStart(CLK := bStart);
+
+CASE eStep OF
+    E_Step.Idle, E_Step.Done:
+        IF fbStart.Q THEN
+            eStep := E_Step.Filling;
+        END_IF
+
+    E_Step.Filling:
+        IF fLevel >= fLevelSet OR bLevelMax THEN
+            eStep := E_Step.Heating;
+        END_IF
+
+    E_Step.Heating:
+        IF fTemp >= fTempSet THEN
+            eStep := E_Step.Draining;
+        END_IF
+
+    E_Step.Draining:
+        IF fLevel <= 0.5 THEN
+            nBatches := nBatches + 1;
+            eStep := E_Step.Done;
+        END_IF
+END_CASE
+
+// Each output depends on the step alone.
+bValveFill  := eStep = E_Step.Filling;
+bHeater     := eStep = E_Step.Heating AND fLevel > 20.0;   // never heat an empty tank
+bMixer      := eStep = E_Step.Heating;
+bValveDrain := eStep = E_Step.Draining;
+bLampDone   := eStep = E_Step.Done;
+END_PROGRAM
+`
+
+const OOP_PUMP = `// Everything that can be switched on and reports a running time.
+INTERFACE I_Device
+METHOD Switch
+VAR_INPUT
+    bOn : BOOL;
+END_VAR
+END_METHOD
+PROPERTY Hours : REAL
+GET
+END_GET
+END_PROPERTY
+END_INTERFACE
+
+FUNCTION_BLOCK FB_Pump IMPLEMENTS I_Device
+VAR_INPUT
+    fFlowMax : REAL := 10.0;   // litres per second at full speed
+END_VAR
+VAR_OUTPUT
+    bRunning : BOOL;
+    fFlow    : REAL;           // litres per second right now
+END_VAR
+VAR
+    _fSeconds : LREAL;         // total running time
+END_VAR
+
+// Body: called once per cycle. The flow ramps up and down.
+IF bRunning THEN
+    fFlow := MIN(fFlow + fFlowMax * 0.02, fFlowMax);
+    _fSeconds := _fSeconds + 0.01;
+ELSE
+    fFlow := MAX(fFlow - fFlowMax * 0.05, 0.0);
+END_IF
+
+METHOD Switch
+VAR_INPUT
+    bOn : BOOL;
+END_VAR
+bRunning := bOn;
+END_METHOD
+
+PROPERTY Hours : REAL
+GET
+Hours := LREAL_TO_REAL(_fSeconds / 3600.0);
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+
+// A pump that also counts how often it was started.
+FUNCTION_BLOCK FB_CountingPump EXTENDS FB_Pump
+VAR_OUTPUT
+    nStarts : UINT;
+END_VAR
+
+SUPER^();
+
+METHOD Switch
+VAR_INPUT
+    bOn : BOOL;
+END_VAR
+IF bOn AND NOT bRunning THEN
+    nStarts := nStarts + 1;
+END_IF
+SUPER^.Switch(bOn);
+END_METHOD
+END_FUNCTION_BLOCK
+`
+
+const OOP_MAIN = `PROGRAM MAIN
+VAR
+    fbPump1   : FB_Pump;
+    fbPump2   : FB_CountingPump := (fFlowMax := 25.0);
+    aDevices  : ARRAY[1..2] OF I_Device;    // both pumps, seen through the interface
+    fbClock   : TON;
+    nDemand   : INT;                        // how many pumps are wanted: 0, 1 or 2
+    fTotal    : REAL;                       // litres per second of the whole station
+    i         : INT;
+END_VAR
+
+aDevices[1] := fbPump1;
+aDevices[2] := fbPump2;
+
+// Every three seconds the demand moves on: 0, 1, 2, 0, ...
+fbClock(IN := NOT fbClock.Q, PT := T#3S);
+IF fbClock.Q THEN
+    nDemand := (nDemand + 1) MOD 3;
+END_IF
+
+// The loop only knows the interface. Which Switch runs depends on the pump.
+FOR i := 1 TO 2 DO
+    aDevices[i].Switch(bOn := i <= nDemand);
+END_FOR
+
+fbPump1();
+fbPump2();
+fTotal := fbPump1.fFlow + fbPump2.fFlow;
+END_PROGRAM
+`
+
+const BUGS = `// Three classic mistakes. Press Run and read what the message says.
+// Fix one and the next one shows up.
+
+PROGRAM MAIN
+VAR
+    aSamples : ARRAY[1..8] OF INT := [12, 15, 11, 14, 13, 16, 12, 15];
+    nSum     : INT;
+    nCount   : INT;
+    nAverage : INT;
+    i        : BYTE;
+    nRound   : UDINT;
+END_VAR
+
+nRound := nRound + 1;
+
+// 1. The loop counter is a BYTE. What comes after 255?
+nSum := 0;
+FOR i := 0 TO 255 DO
+    nSum := nSum + 1;
+END_FOR
+
+// 2. The array goes from 1 to 8. This loop does not.
+nSum := 0;
+FOR nCount := 0 TO 8 DO
+    nSum := nSum + aSamples[nCount];
+END_FOR
+
+// 3. nCount is 0 here on purpose. A real PLC would stop with an exception.
+nCount := 0;
+nAverage := nSum / nCount;
+END_PROGRAM
+`
+
+const TESTS_LIB = `// The code under test: a debounce filter and a small helper function.
+FUNCTION_BLOCK FB_Debounce
+VAR_INPUT
+    bIn   : BOOL;
+    tTime : TIME := T#50MS;    // bIn must stay TRUE this long
+END_VAR
+VAR_OUTPUT
+    bOut  : BOOL;
+END_VAR
+VAR
+    fbOn  : TON;
+END_VAR
+
+fbOn(IN := bIn, PT := tTime);
+bOut := fbOn.Q;
+END_FUNCTION_BLOCK
+
+FUNCTION F_Clamp : INT
+VAR_INPUT
+    nValue : INT;
+    nMin   : INT;
+    nMax   : INT;
+END_VAR
+F_Clamp := LIMIT(nMin, nValue, nMax);
+END_FUNCTION
+`
+
+const TESTS_SUITE = `// Unit tests in the style of TcUnit (tcunit.org).
+// Each method is one test. The results appear under Messages.
+FUNCTION_BLOCK FB_Tests EXTENDS TcUnit.FB_TestSuite
+VAR
+    fbDebounce : FB_Debounce;
+    fbWait     : TON;
+END_VAR
+
+Clamp_KeepsValuesInRange();
+Debounce_IgnoresShortPulses();
+
+METHOD Clamp_KeepsValuesInRange
+TEST('Clamp_KeepsValuesInRange');
+
+AssertEquals_INT(Expected := 10, Actual := F_Clamp(15, 0, 10), Message := 'above the range');
+AssertEquals_INT(Expected := 0,  Actual := F_Clamp(-3, 0, 10), Message := 'below the range');
+AssertEquals_INT(Expected := 5,  Actual := F_Clamp(5, 0, 10),  Message := 'inside the range');
+
+TEST_FINISHED();
+END_METHOD
+
+// This test needs several cycles: the debounce time has to pass.
+METHOD Debounce_IgnoresShortPulses
+TEST('Debounce_IgnoresShortPulses');
+
+fbDebounce(bIn := TRUE);
+fbWait(IN := TRUE, PT := T#40MS);
+
+IF NOT fbWait.Q THEN
+    AssertFalse(Condition := fbDebounce.bOut, Message := 'the output came on too early');
+END_IF
+IF fbDebounce.bOut THEN
+    AssertTrue(Condition := fbWait.Q, Message := 'the output came on before 40 ms');
+    TEST_FINISHED();
+END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+`
+
+const TESTS_MAIN = `PROGRAM MAIN
+VAR
+    fbTests : FB_Tests;
+END_VAR
+
+// Runs every test suite, once per cycle, until all tests have finished.
+TcUnit.RUN();
+END_PROGRAM
+`
+
+const BLANK = `PROGRAM MAIN
+VAR
+    nCycles : UDINT;
+END_VAR
+
+nCycles := nCycles + 1;
+END_PROGRAM
+`
+
+export const EXAMPLES: Example[] = [
+  {
+    id: 'crossing', title: 'Pedestrian crossing', blurb: 'A state machine with CASE and a timer',
+    scene: crossingScene,
+    files: [{ name: 'MAIN', text: CROSSING }, { name: 'E_Phase', text: CROSSING_TYPES }],
+    scope: ['GVL_IO.bButton', 'GVL_IO.bCarGreen', 'GVL_IO.bCarYellow', 'GVL_IO.bPedGreen', 'MAIN.fbTime.ET'],
+  },
+  {
+    id: 'sorter', title: 'Conveyor sorter', blurb: 'Edges, a queue in an array, a pulse timer',
+    scene: sorterScene,
+    files: [{ name: 'MAIN', text: SORTER }],
+    scope: ['GVL_IO.bSensorBox', 'GVL_IO.bSensorLarge', 'GVL_IO.bSensorPusher', 'GVL_IO.bPusher'],
+  },
+  {
+    id: 'tank', title: 'Batch tank', blurb: 'Analog scaling, a step sequence, a function',
+    scene: tankScene,
+    files: [{ name: 'MAIN', text: TANK }, { name: 'F_Scale', text: TANK_SCALE }],
+    scope: ['MAIN.fLevel', 'MAIN.fTemp', 'GVL_IO.bValveFill', 'GVL_IO.bHeater', 'GVL_IO.bValveDrain'],
+  },
+  {
+    id: 'motor', title: 'Motor starter', blurb: 'The seal-in circuit, in three lines',
+    scene: motorScene,
+    files: [{ name: 'MAIN', text: MOTOR }],
+    scope: ['GVL_IO.bStart', 'GVL_IO.bStop', 'GVL_IO.bMotor', 'GVL_IO.bLampFault'],
+  },
+  {
+    id: 'blinker', title: 'Blinker', blurb: 'One TON timer, the shortest program here',
+    files: [{ name: 'MAIN', text: BLINKER }],
+    scope: ['MAIN.bLamp', 'MAIN.fbClock.Q', 'MAIN.fbClock.ET'],
+  },
+  {
+    id: 'pumps', title: 'Function blocks and interfaces', blurb: 'Methods, properties, EXTENDS, an interface',
+    files: [{ name: 'MAIN', text: OOP_MAIN }, { name: 'Pumps', text: OOP_PUMP }],
+    scope: ['MAIN.nDemand', 'MAIN.fbPump1.fFlow', 'MAIN.fbPump2.fFlow', 'MAIN.fTotal'],
+  },
+  {
+    id: 'tests', title: 'Unit tests', blurb: 'TcUnit-style tests that run in a second',
+    files: [{ name: 'FB_Tests', text: TESTS_SUITE }, { name: 'Lib', text: TESTS_LIB }, { name: 'MAIN', text: TESTS_MAIN }],
+    scope: [],
+  },
+  {
+    id: 'bugs', title: 'Three classic bugs', blurb: 'See how faults are explained',
+    files: [{ name: 'MAIN', text: BUGS }],
+    scope: [],
+  },
+  {
+    id: 'blank', title: 'Empty project', blurb: 'Start from nothing',
+    files: [{ name: 'MAIN', text: BLANK }],
+    scope: ['MAIN.nCycles'],
+  },
+]
+
+export const exampleById = (id: string) => EXAMPLES.find(e => e.id === id)
+
+/** All files of an example, including the I/O list of its machine. */
+export function exampleFiles(ex: Example): ProjectFile[] {
+  const files = ex.files.map(f => ({ ...f }))
+  if (ex.scene) files.push({ name: ex.scene.ioName, text: ex.scene.ioFile, readOnly: true })
+  return files
+}

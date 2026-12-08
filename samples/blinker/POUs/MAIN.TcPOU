@@ -1,0 +1,28 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-00000000000c}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    fbClock  : TON;               // on-delay timer, used here as a clock
+    tHalf    : TIME := T#500MS;   // half a blink period
+    bLamp    : BOOL;              // switches over each time the clock fires
+    nBlinks  : UINT;              // how many times the lamp came on
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// The timer restarts itself: when its output Q comes on,
+// the input IN drops for one cycle and the timing starts over.
+fbClock(IN := NOT fbClock.Q, PT := tHalf);
+
+IF fbClock.Q THEN
+    bLamp := NOT bLamp;
+    IF bLamp THEN
+        nBlinks := nBlinks + 1;
+    END_IF
+END_IF
+
+// Try it: change T#500MS to T#100MS while the program runs.
+// The lamp speeds up at once and nBlinks keeps counting.]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

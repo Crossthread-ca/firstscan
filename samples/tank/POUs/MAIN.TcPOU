@@ -1,0 +1,51 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000007}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    eStep     : E_Step;
+    fLevel    : REAL;            // percent
+    fTemp     : REAL;            // degrees C
+    fbStart   : R_TRIG;
+    fLevelSet : REAL := 80.0;
+    fTempSet  : REAL := 60.0;
+    nBatches  : UINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fLevel := F_Scale(nLevelRaw, 0.0, 100.0);
+fTemp  := F_Scale(nTempRaw, 0.0, 100.0);
+fbStart(CLK := bStart);
+
+CASE eStep OF
+    E_Step.Idle, E_Step.Done:
+        IF fbStart.Q THEN
+            eStep := E_Step.Filling;
+        END_IF
+
+    E_Step.Filling:
+        IF fLevel >= fLevelSet OR bLevelMax THEN
+            eStep := E_Step.Heating;
+        END_IF
+
+    E_Step.Heating:
+        IF fTemp >= fTempSet THEN
+            eStep := E_Step.Draining;
+        END_IF
+
+    E_Step.Draining:
+        IF fLevel <= 0.5 THEN
+            nBatches := nBatches + 1;
+            eStep := E_Step.Done;
+        END_IF
+END_CASE
+
+// Each output depends on the step alone.
+bValveFill  := eStep = E_Step.Filling;
+bHeater     := eStep = E_Step.Heating AND fLevel > 20.0;   // never heat an empty tank
+bMixer      := eStep = E_Step.Heating;
+bValveDrain := eStep = E_Step.Draining;
+bLampDone   := eStep = E_Step.Done;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

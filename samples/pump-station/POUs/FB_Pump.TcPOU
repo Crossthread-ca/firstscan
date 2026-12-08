@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Pump" Id="{f1257ca4-0000-4000-8000-000000000012}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Pump IMPLEMENTS I_Device
+VAR_INPUT
+    fFlowMax : REAL := 10.0;   // litres per second at full speed
+END_VAR
+VAR_OUTPUT
+    bRunning : BOOL;
+    fFlow    : REAL;           // litres per second right now
+END_VAR
+VAR
+    _fSeconds : LREAL;         // total running time
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Body: called once per cycle. The flow ramps up and down.
+IF bRunning THEN
+    fFlow := MIN(fFlow + fFlowMax * 0.02, fFlowMax);
+    _fSeconds := _fSeconds + 0.01;
+ELSE
+    fFlow := MAX(fFlow - fFlowMax * 0.05, 0.0);
+END_IF]]></ST>
+    </Implementation>
+    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-000000000013}">
+      <Declaration><![CDATA[PROPERTY Hours : REAL]]></Declaration>
+      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-000000000014}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Hours := LREAL_TO_REAL(_fSeconds / 3600.0);]]></ST>
+        </Implementation>
+      </Get>
+    </Property>
+    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-000000000015}">
+      <Declaration><![CDATA[METHOD Switch
+VAR_INPUT
+    bOn : BOOL;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[bRunning := bOn;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

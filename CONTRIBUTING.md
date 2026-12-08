@@ -1,0 +1,58 @@
+# Contributing
+
+Bug reports, missing language features and new ideas are all welcome. The most useful bug report is a
+piece of Structured Text that behaves differently in TwinCAT than in FirstScan, with what TwinCAT does.
+
+## Working on the code
+
+```sh
+npm install
+npm run dev          # playground on http://localhost:5190
+npm test             # unit tests (fast: run them often)
+npm run typecheck
+```
+
+Before opening a pull request, `npm test` and `npm run typecheck` must pass.
+
+A click-through test of the playground runs in a headless browser. It needs the dev server running and
+a Chrome or Chromium:
+
+```sh
+CHROME_PATH=/path/to/chrome npm run e2e /tmp/firstscan-shots
+```
+
+To test the parser and compiler against real TwinCAT projects, fetch the corpus (public repositories,
+not part of this one) and run the tally scripts:
+
+```sh
+scripts/fetch-corpus.sh
+npx tsx scripts/corpus-parse.ts corpus      # how many objects parse
+npx tsx scripts/corpus-compile.ts corpus    # compile whole projects, list the most common errors
+```
+
+The second script is the best guide to what to build next: it shows which missing features and
+library functions real code runs into most.
+
+## Ground rules
+
+- **Behave like TwinCAT.** When in doubt about what a construct does, find out what TwinCAT does and
+  write a test for it. Where FirstScan differs on purpose, the README says so.
+- **Every change to the engine comes with a test** in `tests/`.
+- **Every example must work.** An example with a machine has to reach all of its goals in
+  `tests/examples.test.ts`.
+- **Messages are written for people.** An error says what is wrong and how to fix it, in plain words.
+  "Cannot convert REAL to INT. Use REAL_TO_INT(…) to round it" is the standard to match.
+- **Library code is written in Structured Text** where possible (`src/engine/prelude.ts`), so it runs
+  through the same engine as everything else.
+- After changing an example, run `npx tsx scripts/make-samples.ts` to refresh `samples/`.
+
+## Adding a library function
+
+Simple functions go in `src/engine/builtins.ts`. Function blocks go in `src/engine/prelude.ts` as
+Structured Text. Add a test that pins the behaviour, including the edge cases (zero, negative, overflow).
+
+## Adding a machine
+
+A machine is a model plus a view in `src/scenes/`. The model holds the physics and must run without a
+browser; the view draws it. Declare the inputs and outputs as an I/O list, write an example program that
+solves it, and add a test that runs the two together until every goal is reached.

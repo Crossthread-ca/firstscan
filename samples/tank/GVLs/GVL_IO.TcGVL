@@ -1,0 +1,19 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-000000000009}">
+    <Declaration><![CDATA[// Inputs and outputs of the batch tank.
+// Analog values come in as raw counts: 0 .. 32767 covers the full range.
+VAR_GLOBAL
+    bStart      AT %I* : BOOL;   // start button, TRUE while pressed
+    nLevelRaw   AT %I* : INT;    // level transmitter: 0 .. 32767 = 0 .. 100 %
+    nTempRaw    AT %I* : INT;    // temperature sensor: 0 .. 32767 = 0 .. 100 degrees C
+    bLevelMax   AT %I* : BOOL;   // overfill switch near the rim
+    bValveFill  AT %Q* : BOOL;   // inlet valve
+    bValveDrain AT %Q* : BOOL;   // drain valve
+    bHeater     AT %Q* : BOOL;   // heating element
+    bMixer      AT %Q* : BOOL;   // stirrer motor
+    bLampDone   AT %Q* : BOOL;   // "batch finished" lamp
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

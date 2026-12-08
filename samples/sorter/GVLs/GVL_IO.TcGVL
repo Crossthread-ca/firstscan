@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-000000000005}">
+    <Declaration><![CDATA[// Inputs and outputs of the conveyor sorter.
+VAR_GLOBAL
+    bRun          AT %I* : BOOL;   // run switch on the panel
+    bSensorBox    AT %I* : BOOL;   // light barrier at the measuring point: any box
+    bSensorLarge  AT %I* : BOOL;   // second beam at the same point: only large boxes break it
+    bSensorPusher AT %I* : BOOL;   // light barrier in front of the pusher
+    bPusherHome   AT %I* : BOOL;   // pusher is fully back
+    bPusherOut    AT %I* : BOOL;   // pusher is fully out
+    bConveyor     AT %Q* : BOOL;   // belt motor
+    bPusher       AT %Q* : BOOL;   // push out (the pusher returns by itself)
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

@@ -1,0 +1,382 @@
+// A compiled project plus its memory: the thing that scans.
+
+import type { Diagnostic, VarSection } from './ast'
+import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
+import { Ref, wrapFor, type Obj, type PouInfo, type Type, type VarInfo } from './types'
+
+export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
+export interface LogEntry { cycle: number; timeMs: number; level: 'hint' | 'warn' | 'error'; msg: string }
+
+export interface Sym {
+  name: string
+  path: string
+  type: Type
+  get: () => any
+  set?: (v: any) => void
+  kind: 'gvl' | 'program' | 'var'
+  section?: VarSection
+  comment?: string
+  at?: string
+  constant?: boolean
+  /** Members, built on demand. Absent for plain values. */
+  children?: () => Sym[]
+}
+
+export interface IoPoint { name: string; key: string; path: string; dir: 'in' | 'out'; type: Type; sym: Sym; at: string; comment?: string }
+
+export interface PlcOptions { cycleMs?: number }
+
+const MAX_ARRAY_CHILDREN = 2000
+const BUDGET_PER_SCAN = 3_000_000
+
+export class Plc {
+  c: Compiler
+  /** Errors and warnings in the user's files (file = index into the files given). */
+  diags: Diagnostic[]
+  ok: boolean
+  files: SourceFile[]
+  cycleMs: number
+  cycle = 0
+  timeMs = 0
+  fault: PlcError | null = null
+  log: LogEntry[] = []
+  entry: PouInfo[] = []
+  io: IoPoint[] = []
+  probes: InlineProbe[] = []
+  private taskInfo: Obj | null = null
+  private roots: Sym[] | null = null
+
+  constructor(files: SourceFile[], opts: PlcOptions = {}) {
+    this.files = files
+    this.cycleMs = opts.cycleMs ?? 10
+    const c = new Compiler()
+    this.c = c
+    try {
+      c.compile(files)
+    } catch (e) {
+      if (!(e instanceof PlcFault)) {
+        c.diags.push({ severity: 'error', msg: `FirstScan could not compile this (internal error: ${(e as Error).message}). Please report the code that caused it`, file: c.systemFiles, pos: 0, end: 1, line: 1, col: 1 })
+      }
+    }
+    const sys = c.systemFiles
+    const userProgs = [...c.pous.values()].filter(p => p.kind === 'program' && !p.system)
+    const main = userProgs.find(p => p.name === 'main')
+    this.entry = main ? [main] : userProgs
+    c.R.log = (level, msg) => {
+      this.log.push({ cycle: this.cycle, timeMs: this.timeMs, level, msg })
+      if (this.log.length > 500) this.log.splice(0, this.log.length - 500)
+    }
+    if (c.ok) {
+      try { c.initStorage() } catch (e) {
+        if (e instanceof PlcFault) {
+          if (c.ok) c.diags.push({ severity: 'error', msg: e.message, file: e.loc?.file ?? sys, pos: e.loc?.pos ?? 0, end: e.loc?.end ?? 1, line: e.loc?.line ?? 1, col: e.loc?.col ?? 1 })
+        } else {
+          c.diags.push({ severity: 'error', msg: `FirstScan could not set up the variables (internal error: ${(e as Error).message})`, file: sys, pos: 0, end: 1, line: 1, col: 1 })
+        }
+      }
+    }
+    const lib = c.diags.find(d => d.file < sys && d.severity === 'error')
+    if (lib) c.diags.push({ severity: 'error', msg: `The built-in library failed to compile (line ${lib.line}: ${lib.msg}). This is a bug in FirstScan`, file: sys, pos: 0, end: 1, line: 1, col: 1 })
+    this.diags = c.diags.filter(d => d.file >= sys).map(d => ({ ...d, file: d.file - sys }))
+      .sort((a, b) => a.file - b.file || a.pos - b.pos)
+    this.ok = !c.diags.some(d => d.severity === 'error')
+    if (this.ok) {
+      this.afterInit()
+      this.probes = c.probes.filter(p => p.file >= sys).map(p => ({ ...p, file: p.file - sys }))
+      this.io = this.collectIo()
+    }
+  }
+
+  private afterInit() {
+    const sysGvl = this.c.gvls.find(g => g.system && g.byName.has('_taskinfo'))
+    this.taskInfo = sysGvl ? sysGvl.store._taskinfo[0] : null
+    this.roots = null
+    this.writeTaskInfo()
+  }
+
+  private writeTaskInfo() {
+    const t = this.taskInfo
+    if (!t) return
+    t.cycletime = Math.round(this.cycleMs * 10000)
+    t.cyclecount = this.cycle >>> 0
+    t.firstcycle = this.cycle === 0
+    t.taskname = 'PlcTask'
+    t.adsport = 350
+    t.priority = 20
+    t.dctasktime = Math.round(this.timeMs * 1e6)
+  }
+
+  /** Cold start: every variable back to its start value, clock at zero. */
+  reset() {
+    if (!this.ok) return
+    this.cycle = 0
+    this.timeMs = 0
+    this.fault = null
+    this.log = []
+    try { this.c.initStorage() } catch (e) { this.setFault(e) }
+    this.afterInit()
+    // symbol accessors read through the instances, which were rebuilt
+    this.io = this.collectIo()
+  }
+
+  private setFault(e: unknown) {
+    const sys = this.c.systemFiles
+    if (e instanceof PlcFault) {
+      const l = e.loc
+      this.fault = { msg: e.message, file: l ? l.file - sys : -1, line: l?.line ?? 0, col: l?.col ?? 0, pos: l?.pos ?? 0, end: l?.end ?? 0, pou: e.pou }
+    } else if (e instanceof RangeError) {
+      const l = this.c.R.at
+      this.fault = { msg: 'The calls are nested too deeply. A function or method probably calls itself without an end', file: l ? l.file - sys : -1, line: l?.line ?? 0, col: l?.col ?? 0, pos: l?.pos ?? 0, end: l?.end ?? 0, pou: this.c.R.pou }
+    } else {
+      const l = this.c.R.at
+      this.fault = { msg: `Internal error while running: ${(e as Error)?.message ?? e}`, file: l ? l.file - sys : -1, line: l?.line ?? 0, col: l?.col ?? 0, pos: l?.pos ?? 0, end: l?.end ?? 0, pou: this.c.R.pou }
+    }
+  }
+
+  /** Run one PLC cycle. Returns false when the program stopped with a fault. */
+  scan(): boolean {
+    if (!this.ok || this.fault) return false
+    const R = this.c.R
+    R.timeMs = this.timeMs
+    R.budget = BUDGET_PER_SCAN
+    R.depth = 0
+    this.writeTaskInfo()
+    try {
+      for (const p of this.entry) {
+        R.pou = p.raw
+        p.body!({ self: p.inst!, loc: {} })
+      }
+    } catch (e) {
+      this.setFault(e)
+      return false
+    }
+    this.cycle++
+    this.timeMs = Math.round((this.timeMs + this.cycleMs) * 1000) / 1000
+    return true
+  }
+
+  // ───────── symbols ─────────
+  symbols(): Sym[] {
+    if (this.roots) return this.roots
+    const out: Sym[] = []
+    for (const p of this.c.pous.values()) {
+      if (p.kind !== 'program' || p.system) continue
+      out.push({ name: p.raw, path: p.raw, type: p.type, kind: 'program', get: () => p.inst, children: () => this.varSyms(p.allVars, () => p.inst!, p.raw) })
+    }
+    for (const g of this.c.gvls) {
+      if (g.system) continue
+      out.push({ name: g.raw, path: g.raw, type: { k: 'void' }, kind: 'gvl', get: () => g.store, children: () => this.varSyms(g.vars, () => g.store, g.raw) })
+    }
+    this.roots = out
+    return out
+  }
+
+  private varSyms(vars: VarInfo[], obj: () => Obj, prefix: string): Sym[] {
+    const out: Sym[] = []
+    for (const v of vars) {
+      if (v.hidden) continue
+      const key = v.key
+      const type: Type = v.byRef ? { k: 'ref', to: v.type } : v.type
+      out.push(this.makeSym(v.raw, `${prefix}.${v.raw}`, type, () => obj()[key], x => { obj()[key] = x }, {
+        section: v.section, comment: v.decl.comment, at: v.decl.at, constant: v.constant,
+      }))
+    }
+    return out
+  }
+
+  private makeSym(name: string, path: string, type: Type, get: () => any, rawSet: (v: any) => void, extra: Partial<Sym> = {}): Sym {
+    const s: Sym = { name, path, type, get, kind: 'var', ...extra }
+    switch (type.k) {
+      case 'bool': s.set = v => rawSet(!!v); break
+      case 'int': { const w = wrapFor(type); s.set = v => rawSet(w(Math.trunc(Number(v)))); break }
+      case 'real': s.set = type.bits === 32 ? v => rawSet(Math.fround(Number(v))) : v => rawSet(Number(v)); break
+      case 'time': { const w = wrapFor(type); s.set = v => rawSet(w(Math.trunc(Number(v)))); break }
+      case 'enum': s.set = v => rawSet(Math.trunc(Number(v))); break
+      case 'string': { const n = type.len; s.set = v => rawSet(String(v).slice(0, n)); break }
+      case 'struct':
+        s.children = () => type.fields.map(f => this.makeSym(f.raw, `${path}.${f.raw}`, f.type, () => get()?.[f.name], x => { const o = get(); if (o) o[f.name] = x }, { comment: f.decl.comment }))
+        break
+      case 'fb':
+        s.children = () => this.varSyms(type.pou.allVars, get, path)
+        break
+      case 'array': {
+        s.children = () => {
+          const out: Sym[] = []
+          const n = Math.min(type.size, MAX_ARRAY_CHILDREN)
+          for (let i = 0; i < n; i++) {
+            // row-major index back to [a, b, …]
+            const idx: number[] = []
+            let rest = i
+            for (let d = type.dims.length - 1; d >= 0; d--) {
+              const len = type.dims[d].hi - type.dims[d].lo + 1
+              idx.unshift(type.dims[d].lo + (rest % len))
+              rest = Math.floor(rest / len)
+            }
+            const label = `[${idx.join(', ')}]`
+            out.push(this.makeSym(label, `${path}${label.replace(/ /g, '')}`, type.elem, () => get()?.[i], x => { const a = get(); if (a) a[i] = x }))
+          }
+          return out
+        }
+        break
+      }
+      case 'pointer': case 'ref':
+        s.children = () => {
+          const r = get()
+          if (!(r instanceof Ref)) return []
+          const target = this.makeSym(type.k === 'pointer' ? '^' : name, type.k === 'pointer' ? `${path}^` : path, type.to, () => { const rr = get(); return rr instanceof Ref ? rr.v : undefined }, x => { const rr = get(); if (rr instanceof Ref) rr.v = x })
+          return target.children ? target.children() : [target]
+        }
+        break
+      case 'itf':
+        s.children = () => {
+          const o = get()
+          if (!o || !o.$t) return []
+          const pou: PouInfo = o.$t
+          return this.varSyms(pou.allVars, get, path)
+        }
+        break
+    }
+    return s
+  }
+
+  /** Find a symbol by path: MAIN.fbTimer.Q, GVL_IO.bStart, aValues[3], or a bare global name. */
+  lookup(path: string): Sym | null {
+    const parts = path.replace(/\s+/g, '').match(/[^.\[\]]+|\[[^\]]*\]/g)
+    if (!parts || !this.ok) return null
+    const roots = this.symbols()
+    let cur: Sym | undefined = roots.find(r => r.name.toLowerCase() === parts[0].toLowerCase())
+    let i = 1
+    if (!cur) {
+      // bare global variable name
+      for (const g of roots) {
+        if (g.kind !== 'gvl') continue
+        cur = g.children!().find(c => c.name.toLowerCase() === parts[0].toLowerCase())
+        if (cur) break
+      }
+      if (!cur) {
+        // or a variable of the entry program
+        const m = roots.find(r => r.kind === 'program' && r.name.toLowerCase() === (this.entry[0]?.name ?? ''))
+        cur = m?.children!().find(c => c.name.toLowerCase() === parts[0].toLowerCase())
+      }
+    }
+    for (; cur && i < parts.length; i++) {
+      const p = parts[i]
+      const kids: Sym[] = cur.children ? cur.children() : []
+      const want = p.startsWith('[') ? p.replace(/\s/g, '').replace(/,/g, ', ') : p
+      cur = kids.find(c => c.name.toLowerCase() === want.toLowerCase())
+    }
+    return cur ?? null
+  }
+
+  private collectIo(): IoPoint[] {
+    const out: IoPoint[] = []
+    const visit = (syms: Sym[], depth: number) => {
+      for (const s of syms) {
+        if (s.at && (s.at.startsWith('%i') || s.at.startsWith('%q'))) {
+          out.push({ name: s.name, key: s.name.toLowerCase(), path: s.path, dir: s.at.startsWith('%i') ? 'in' : 'out', type: s.type, sym: s, at: s.at, comment: s.comment })
+        } else if (depth < 1 && (s.kind === 'gvl' || s.kind === 'program') && s.children) visit(s.children(), depth + 1)
+      }
+    }
+    visit(this.symbols(), 0)
+    return out
+  }
+
+  // ───────── online change ─────────
+  /**
+   * Take over the values of a running PLC after its code was edited, the way a
+   * TwinCAT online change keeps the machine running. Returns how many variables
+   * could not be carried over and start from their initial value.
+   *
+   * One deliberate difference from TwinCAT: a variable whose start value was
+   * edited takes the new start value. In a playground, changing ":= T#500MS"
+   * to ":= T#100MS" and seeing nothing happen would only confuse.
+   */
+  adopt(old: Plc): { kept: number; reinit: string[] } {
+    const stats = { kept: 0, reinit: [] as string[] }
+    if (!this.ok || !old.ok) return stats
+    this.cycle = old.cycle
+    this.timeMs = old.timeMs
+    this.log = old.log
+    const oldGvls = new Map<string, Gvl>(old.c.gvls.map(g => [g.name, g]))
+    for (const g of this.c.gvls) {
+      const og = oldGvls.get(g.name)
+      if (!og) continue
+      this.adoptVars(g.vars, g.store, og.vars, og.store, g.raw, stats, old)
+    }
+    for (const p of this.c.pous.values()) {
+      if (p.kind !== 'program') continue
+      const op = old.c.pous.get(p.name)
+      if (!op || op.kind !== 'program' || !op.inst || !p.inst) continue
+      this.adoptVars(p.allVars, p.inst, op.allVars, op.inst, p.raw, stats, old)
+    }
+    this.writeTaskInfo()
+    return stats
+  }
+
+  /** The start value of a variable as it is written in the source. */
+  private initText(v: VarInfo): string {
+    const i = v.decl.init, a = v.decl.ctorArgs
+    const text = this.c.files[v.file]?.text ?? ''
+    return (i ? text.slice(i.loc.pos, i.loc.end) : '') + (a ? '|' + a.map(x => (x.value ? text.slice(x.value.loc.pos, x.value.loc.end) : '')).join(',') : '')
+  }
+
+  private adoptVars(vars: VarInfo[], obj: Obj, oldVars: VarInfo[], oldObj: Obj, path: string, stats: { kept: number; reinit: string[] }, old: Plc) {
+    const oldByKey = new Map(oldVars.map(v => [v.key, v]))
+    for (const v of vars) {
+      const ov = oldByKey.get(v.key)
+      if (!ov) continue // a new variable keeps its start value
+      if (v.constant) continue
+      if (v.byRef || ov.byRef) continue // rebound on the next call
+      if (this.initText(v).replace(/\s+/g, '') !== old.initText(ov).replace(/\s+/g, '')) {
+        // its start value was edited: use the new one
+        if (stats.reinit.length < 50) stats.reinit.push(`${path}.${v.raw}`)
+        continue
+      }
+      this.adoptValue(v.type, obj, v.key, ov.type, oldObj[ov.key], `${path}.${v.raw}`, stats, old)
+    }
+  }
+
+  private adoptValue(t: Type, obj: any, key: string | number, ot: Type, ov: any, path: string, stats: { kept: number; reinit: string[] }, old: Plc) {
+    if (ov === undefined) return
+    const drop = () => { if (stats.reinit.length < 50) stats.reinit.push(path) }
+    switch (t.k) {
+      case 'bool': if (ot.k === 'bool') { obj[key] = ov; stats.kept++ } else drop(); return
+      case 'int': if (ot.k === 'int' && ot.name === t.name) { obj[key] = ov; stats.kept++ } else drop(); return
+      case 'real': if (ot.k === 'real' && ot.bits === t.bits) { obj[key] = ov; stats.kept++ } else drop(); return
+      case 'time': if (ot.k === 'time' && ot.name === t.name) { obj[key] = ov; stats.kept++ } else drop(); return
+      case 'string': if (ot.k === 'string' && ot.wide === t.wide) { obj[key] = String(ov).slice(0, t.len); stats.kept++ } else drop(); return
+      case 'enum':
+        if (ot.k === 'enum' && ot.name === t.name) {
+          // follow the member by name, so reordering an enum keeps the state
+          const member = ot.byValue.get(ov)
+          const nv = member !== undefined ? t.members.get(member)?.value : undefined
+          if (nv !== undefined) { obj[key] = nv; stats.kept++ } else if (t.byValue.has(ov)) { obj[key] = ov; stats.kept++ } else drop()
+        } else drop()
+        return
+      case 'struct':
+        if (ot.k === 'struct' && ot.name === t.name && obj[key] && ov) {
+          for (const f of t.fields) { const of = ot.byName.get(f.name); if (of) this.adoptValue(f.type, obj[key], f.name, of.type, ov[of.name], `${path}.${f.raw}`, stats, old) }
+        } else drop()
+        return
+      case 'fb':
+        if (ot.k === 'fb' && ot.name === t.name && obj[key] && ov) this.adoptVars(t.pou.allVars, obj[key], ot.pou.allVars, ov, path, stats, old)
+        else drop()
+        return
+      case 'array':
+        if (ot.k === 'array' && ot.dims.length === t.dims.length && obj[key] && ov) {
+          if (t.dims.length === 1) {
+            const lo = Math.max(t.dims[0].lo, ot.dims[0].lo), hi = Math.min(t.dims[0].hi, ot.dims[0].hi)
+            for (let i = lo; i <= hi; i++) this.adoptValue(t.elem, obj[key], i - t.dims[0].lo, ot.elem, ov[i - ot.dims[0].lo], `${path}[${i}]`, stats, old)
+          } else if (t.size === ot.size && t.dims.every((d, i) => d.lo === ot.dims[i].lo && d.hi === ot.dims[i].hi)) {
+            for (let i = 0; i < t.size; i++) this.adoptValue(t.elem, obj[key], i, ot.elem, ov[i], `${path}[#${i}]`, stats, old)
+          } else drop()
+        } else drop()
+        return
+      default:
+        // pointers and interface references pointed into the old memory
+        if (ov !== null) drop()
+    }
+  }
+}
+
+export { PlcFault }

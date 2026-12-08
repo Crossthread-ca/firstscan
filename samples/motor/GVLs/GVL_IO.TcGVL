@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-00000000000b}">
+    <Declaration><![CDATA[// Inputs and outputs of the motor starter.
+// The machine on the right is wired to these names.
+VAR_GLOBAL
+    bStart     AT %I* : BOOL;   // green button, TRUE while pressed
+    bStop      AT %I* : BOOL;   // red button, wired normally closed: FALSE while pressed
+    bEStop     AT %I* : BOOL;   // emergency stop, normally closed: FALSE once it is hit
+    bOverload  AT %I* : BOOL;   // overload relay has tripped
+    bMotor     AT %Q* : BOOL;   // motor contactor
+    bLampRun   AT %Q* : BOOL;   // green lamp
+    bLampFault AT %Q* : BOOL;   // red lamp
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

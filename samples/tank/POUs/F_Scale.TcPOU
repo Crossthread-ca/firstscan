@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_Scale" Id="{f1257ca4-0000-4000-8000-000000000008}" SpecialFunc="None">
+    <Declaration><![CDATA[// Turns the raw counts of an analog input into a real-world value.
+FUNCTION F_Scale : REAL
+VAR_INPUT
+    nRaw : INT;     // 0 .. 32767 from the terminal
+    fMin : REAL;    // value at 0
+    fMax : REAL;    // value at 32767
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_Scale := fMin + INT_TO_REAL(nRaw) * (fMax - fMin) / 32767.0;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

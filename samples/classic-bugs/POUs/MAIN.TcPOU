@@ -1,0 +1,36 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-00000000001e}" SpecialFunc="None">
+    <Declaration><![CDATA[// Three classic mistakes. Press Run and read what the message says.
+// Fix one and the next one shows up.
+PROGRAM MAIN
+VAR
+    aSamples : ARRAY[1..8] OF INT := [12, 15, 11, 14, 13, 16, 12, 15];
+    nSum     : INT;
+    nCount   : INT;
+    nAverage : INT;
+    i        : BYTE;
+    nRound   : UDINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[nRound := nRound + 1;
+
+// 1. The loop counter is a BYTE. What comes after 255?
+nSum := 0;
+FOR i := 0 TO 255 DO
+    nSum := nSum + 1;
+END_FOR
+
+// 2. The array goes from 1 to 8. This loop does not.
+nSum := 0;
+FOR nCount := 0 TO 8 DO
+    nSum := nSum + aSamples[nCount];
+END_FOR
+
+// 3. nCount is 0 here on purpose. A real PLC would stop with an exception.
+nCount := 0;
+nAverage := nSum / nCount;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

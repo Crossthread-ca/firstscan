@@ -1,0 +1,8 @@
+node_modules
+dist
+dist-cli
+dist-single
+dist-artifact
+corpus
+.DS_Store
+*.log

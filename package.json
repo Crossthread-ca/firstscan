@@ -1,0 +1,72 @@
+{
+  "name": "firstscan",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Run, check and test TwinCAT-style Structured Text without a PLC: in the browser, from one HTML file, or on the command line.",
+  "scripts": {
+    "dev": "vite --port 5190",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "VITE_SINGLE=1 vite build && mv dist-single/index.html dist-single/firstscan.html",
+    "build:cli": "vite build --ssr src/cli/bin.ts --outDir dist-cli --logLevel warn",
+    "prepare": "npm run build:cli",
+    "preview": "vite preview --port 5191",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "playwright-core": "^1.65.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6.0.2",
+    "fflate": "^0.8.4"
+  },
+  "keywords": [
+    "plc",
+    "structured-text",
+    "iec-61131-3",
+    "twincat",
+    "beckhoff",
+    "simulator",
+    "tcunit",
+    "automation"
+  ],
+  "bin": {
+    "firstscan": "bin/firstscan.mjs"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "files": [
+    "bin",
+    "dist-cli",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "Crossthread (https://crossthread.ca)",
+  "homepage": "https://crossthread-ca.github.io/firstscan/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Crossthread-ca/firstscan.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Crossthread-ca/firstscan/issues"
+  }
+}

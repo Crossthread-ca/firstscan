@@ -1,0 +1,35 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-00000000000d}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    fbPump1   : FB_Pump;
+    fbPump2   : FB_CountingPump := (fFlowMax := 25.0);
+    aDevices  : ARRAY[1..2] OF I_Device;    // both pumps, seen through the interface
+    fbClock   : TON;
+    nDemand   : INT;                        // how many pumps are wanted: 0, 1 or 2
+    fTotal    : REAL;                       // litres per second of the whole station
+    i         : INT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[aDevices[1] := fbPump1;
+aDevices[2] := fbPump2;
+
+// Every three seconds the demand moves on: 0, 1, 2, 0, ...
+fbClock(IN := NOT fbClock.Q, PT := T#3S);
+IF fbClock.Q THEN
+    nDemand := (nDemand + 1) MOD 3;
+END_IF
+
+// The loop only knows the interface. Which Switch runs depends on the pump.
+FOR i := 1 TO 2 DO
+    aDevices[i].Switch(bOn := i <= nDemand);
+END_FOR
+
+fbPump1();
+fbPump2();
+fTotal := fbPump1.fFlow + fbPump2.fFlow;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

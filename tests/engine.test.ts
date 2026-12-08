@@ -1,0 +1,902 @@
+import { describe, expect, it } from 'vitest'
+import { Plc } from '../src/engine/plc'
+import { formatValue } from '../src/engine/types'
+
+/** Compile one or more files and run n cycles. */
+function run(src: string | Record<string, string>, cycles = 1, cycleMs = 10) {
+  const files = typeof src === 'string' ? [{ name: 'MAIN.st', text: src }] : Object.entries(src).map(([name, text]) => ({ name, text }))
+  const plc = new Plc(files, { cycleMs })
+  if (plc.ok) for (let i = 0; i < cycles; i++) if (!plc.scan()) break
+  return plc
+}
+const errors = (plc: Plc) => plc.diags.filter(d => d.severity === 'error').map(d => d.msg)
+const warnings = (plc: Plc) => plc.diags.filter(d => d.severity === 'warning').map(d => d.msg)
+const v = (plc: Plc, path: string) => {
+  const s = plc.lookup(path)
+  if (!s) throw new Error(`no symbol ${path}`)
+  return s.get()
+}
+/** Wrap statements in PROGRAM MAIN with the given declarations. */
+const prog = (decl: string, body: string) => `PROGRAM MAIN\nVAR\n${decl}\nEND_VAR\n${body}\nEND_PROGRAM\n`
+/** Run and expect no errors and no fault. */
+function good(src: string | Record<string, string>, cycles = 1) {
+  const plc = run(src, cycles)
+  expect(errors(plc)).toEqual([])
+  expect(plc.fault).toBeNull()
+  return plc
+}
+
+describe('basics', () => {
+  it('counts once per cycle', () => {
+    const plc = good(prog('n : INT;', 'n := n + 1;'), 25)
+    expect(v(plc, 'MAIN.n')).toBe(25)
+    expect(plc.cycle).toBe(25)
+    expect(plc.timeMs).toBe(250)
+  })
+
+  it('accepts a program without PROGRAM header or END_PROGRAM', () => {
+    const plc = good('VAR\n  x : INT := 5;\nEND_VAR\nx := x * 2;', 2)
+    expect(v(plc, 'MAIN.x')).toBe(20)
+  })
+
+  it('is case-insensitive', () => {
+    const plc = good('program main\nvar\n  MyVar : int;\nend_var\nMYVAR := myvar + 2;\nIf myVar > 0 Then myVar := MyVar + 1; End_If\nend_program', 1)
+    expect(v(plc, 'MAIN.MyVar')).toBe(3)
+  })
+
+  it('runs IF / ELSIF / ELSE', () => {
+    const plc = good(prog('n : INT; r : INT;', 'n := n + 1;\nIF n < 2 THEN r := 1; ELSIF n < 4 THEN r := 2; ELSE r := 3; END_IF'), 3)
+    expect(v(plc, 'MAIN.r')).toBe(2)
+    plc.scan()
+    expect(v(plc, 'MAIN.r')).toBe(3)
+  })
+
+  it('runs CASE with lists, ranges, enums and ELSE', () => {
+    const src = `
+TYPE E_Mode : (Off, Manual, Auto); END_TYPE
+PROGRAM MAIN
+VAR
+  n : INT; a : INT; e : E_Mode := E_Mode.Auto; b : INT;
+END_VAR
+n := n + 1;
+CASE n OF
+  1: a := 10;
+  2, 3: a := 20;
+  4..6: a := 30;
+ELSE
+  a := 99;
+END_CASE
+CASE e OF
+  E_Mode.Off: b := 1;
+  Manual: b := 2;
+  E_Mode.Auto: b := 3;
+END_CASE
+END_PROGRAM`
+    const plc = good(src, 1)
+    expect(v(plc, 'MAIN.a')).toBe(10)
+    plc.scan(); expect(v(plc, 'MAIN.a')).toBe(20)
+    plc.scan(); expect(v(plc, 'MAIN.a')).toBe(20)
+    plc.scan(); expect(v(plc, 'MAIN.a')).toBe(30)
+    plc.scan(); plc.scan(); plc.scan()
+    expect(v(plc, 'MAIN.a')).toBe(99)
+    expect(v(plc, 'MAIN.b')).toBe(3)
+  })
+
+  it('runs FOR with BY, EXIT and CONTINUE, and leaves the counter one past the end', () => {
+    const plc = good(prog('i : INT; sum : INT; down : INT; ex : INT; co : INT;', `
+FOR i := 1 TO 10 DO sum := sum + i; END_FOR
+FOR i := 10 TO 2 BY -2 DO down := down + i; END_FOR
+FOR i := 1 TO 100 DO IF i > 5 THEN EXIT; END_IF ex := ex + 1; END_FOR
+FOR i := 1 TO 10 DO IF i MOD 2 = 0 THEN CONTINUE; END_IF co := co + 1; END_FOR`))
+    expect(v(plc, 'MAIN.sum')).toBe(55)
+    expect(v(plc, 'MAIN.down')).toBe(30)
+    expect(v(plc, 'MAIN.ex')).toBe(5)
+    expect(v(plc, 'MAIN.co')).toBe(5)
+    expect(v(plc, 'MAIN.i')).toBe(11)
+  })
+
+  it('runs WHILE and REPEAT', () => {
+    const plc = good(prog('a : INT; b : INT;', 'WHILE a < 7 DO a := a + 1; END_WHILE\nREPEAT b := b + 3; UNTIL b >= 10 END_REPEAT'))
+    expect(v(plc, 'MAIN.a')).toBe(7)
+    expect(v(plc, 'MAIN.b')).toBe(12)
+  })
+
+  it('supports S= and R= and chained assignment', () => {
+    const plc = good(prog('a, b, c : BOOL; x, y : INT;', 'a S= TRUE; b S= FALSE; c := TRUE; c R= a; x := y := 7;'))
+    expect(v(plc, 'MAIN.a')).toBe(true)
+    expect(v(plc, 'MAIN.b')).toBe(false)
+    expect(v(plc, 'MAIN.c')).toBe(false)
+    expect(v(plc, 'MAIN.x')).toBe(7)
+  })
+
+  it('RETURN leaves the program for this cycle', () => {
+    const plc = good(prog('a : INT; b : INT;', 'a := a + 1; IF a > 1 THEN RETURN; END_IF b := b + 1;'), 5)
+    expect(v(plc, 'MAIN.a')).toBe(5)
+    expect(v(plc, 'MAIN.b')).toBe(1)
+  })
+})
+
+describe('numbers', () => {
+  it('wraps integers at the width of the variable', () => {
+    const plc = good(prog('i : INT := 32767; u : USINT := 255; s : SINT := -128; d : DINT := 2147483647; w : WORD := 65535; ud : UDINT := 4294967295;',
+      'i := i + 1; u := u + 1; s := s - 1; d := d + 1; w := w + 1; ud := ud + 1;'))
+    expect(v(plc, 'MAIN.i')).toBe(-32768)
+    expect(v(plc, 'MAIN.u')).toBe(0)
+    expect(v(plc, 'MAIN.s')).toBe(127)
+    expect(v(plc, 'MAIN.d')).toBe(-2147483648)
+    expect(v(plc, 'MAIN.w')).toBe(0)
+    expect(v(plc, 'MAIN.ud')).toBe(0)
+  })
+
+  it('divides whole numbers by cutting off, and MOD keeps the sign of the left side', () => {
+    const plc = good(prog('a, b, c, d : INT; r : REAL;', 'a := 7 / 2; b := -7 / 2; c := 7 MOD 3; d := -7 MOD 3; r := 7 / 2;'))
+    expect(v(plc, 'MAIN.a')).toBe(3)
+    expect(v(plc, 'MAIN.b')).toBe(-3)
+    expect(v(plc, 'MAIN.c')).toBe(1)
+    expect(v(plc, 'MAIN.d')).toBe(-1)
+    expect(v(plc, 'MAIN.r')).toBe(3) // integer division happens first, as in TwinCAT
+  })
+
+  it('keeps REAL at single precision and LREAL at double', () => {
+    const plc = good(prog('r : REAL; l : LREAL;', 'r := 0.1; l := 0.1; r := r + 0.2; l := l + 0.2;'))
+    expect(v(plc, 'MAIN.r')).toBe(Math.fround(Math.fround(0.1) + Math.fround(0.2)))
+    expect(v(plc, 'MAIN.l')).toBe(0.1 + 0.2)
+    expect(formatValue(plc.lookup('MAIN.r')!.type, v(plc, 'MAIN.r'))).toBe('0.3')
+  })
+
+  it('mixes integers and reals', () => {
+    const plc = good(prog('n : INT := 3; r : REAL; l : LREAL;', 'r := n * 1.5; l := n / 2.0; '))
+    expect(v(plc, 'MAIN.r')).toBe(4.5)
+    expect(v(plc, 'MAIN.l')).toBe(1.5)
+  })
+
+  it('handles based and typed literals', () => {
+    const plc = good(prog('a : WORD; b : BYTE; c : INT; d : DINT; e : UINT;', 'a := 16#FFFF; b := 2#1010_0101; c := INT#-5; d := 1_000_000; e := 8#17;'))
+    expect(v(plc, 'MAIN.a')).toBe(65535)
+    expect(v(plc, 'MAIN.b')).toBe(165)
+    expect(v(plc, 'MAIN.c')).toBe(-5)
+    expect(v(plc, 'MAIN.d')).toBe(1000000)
+    expect(v(plc, 'MAIN.e')).toBe(15)
+  })
+
+  it('does bitwise logic, shifts and bit access', () => {
+    const plc = good(prog('w : WORD := 16#00F0; a, b, c, d, e : WORD; bit4, bit0 : BOOL; n : BYTE;', `
+a := w AND 16#0030; b := w OR 16#000F; c := w XOR 16#00FF; d := NOT w; e := SHL(w, 4);
+bit4 := w.4; bit0 := w.0;
+n.0 := TRUE; n.7 := TRUE; n.0 := FALSE; n.1 := TRUE;`))
+    expect(v(plc, 'MAIN.a')).toBe(0x30)
+    expect(v(plc, 'MAIN.b')).toBe(0xff)
+    expect(v(plc, 'MAIN.c')).toBe(0x0f)
+    expect(v(plc, 'MAIN.d')).toBe(0xff0f)
+    expect(v(plc, 'MAIN.e')).toBe(0x0f00)
+    expect(v(plc, 'MAIN.bit4')).toBe(true)
+    expect(v(plc, 'MAIN.bit0')).toBe(false)
+    expect(v(plc, 'MAIN.n')).toBe(0x82)
+  })
+
+  it('rotates within the width of the type', () => {
+    const plc = good(prog('b : BYTE := 2#1000_0001; l, r : BYTE; s : BYTE;', 'l := ROL(b, 1); r := ROR(b, 1); s := SHR(b, 1);'))
+    expect(v(plc, 'MAIN.l')).toBe(0b00000011)
+    expect(v(plc, 'MAIN.r')).toBe(0b11000000)
+    expect(v(plc, 'MAIN.s')).toBe(0b01000000)
+  })
+
+  it('has the standard maths and selection functions', () => {
+    const plc = good(prog('a : INT; b : REAL; c : LREAL; d : INT; e : INT; f : INT; g : DINT; h : LREAL; k : INT;', `
+a := ABS(-5); b := SQRT(16.0); c := EXPT(2, 10); d := MIN(4, 9, 2); e := MAX(4, 9, 2);
+f := LIMIT(0, 150, 100); g := TRUNC(3.99); h := SIN(0.0) + COS(0.0); k := SEL(TRUE, 1, 2) + MUX(2, 10, 20, 30);`))
+    expect(v(plc, 'MAIN.a')).toBe(5)
+    expect(v(plc, 'MAIN.b')).toBe(4)
+    expect(v(plc, 'MAIN.c')).toBe(1024)
+    expect(v(plc, 'MAIN.d')).toBe(2)
+    expect(v(plc, 'MAIN.e')).toBe(9)
+    expect(v(plc, 'MAIN.f')).toBe(100)
+    expect(v(plc, 'MAIN.g')).toBe(3)
+    expect(v(plc, 'MAIN.h')).toBe(1)
+    expect(v(plc, 'MAIN.k')).toBe(32)
+  })
+
+  it('converts between types the TwinCAT way', () => {
+    const plc = good(prog('a : INT; b : INT; c : INT; d : REAL; e : BOOL; f : INT; g : DINT; s1, s2, s3, s4 : STRING; t : TIME; n : UDINT; u : USINT;', `
+a := REAL_TO_INT(2.5); b := REAL_TO_INT(-2.5); c := REAL_TO_INT(2.4); d := INT_TO_REAL(7);
+e := INT_TO_BOOL(5); f := BOOL_TO_INT(TRUE); g := STRING_TO_DINT('1234');
+s1 := INT_TO_STRING(-42); s2 := REAL_TO_STRING(1.5); s3 := BOOL_TO_STRING(TRUE); s4 := TIME_TO_STRING(T#1S500MS);
+t := UDINT_TO_TIME(2500); n := TIME_TO_UDINT(T#3S); u := TO_USINT(300);`))
+    expect(v(plc, 'MAIN.a')).toBe(3)
+    expect(v(plc, 'MAIN.b')).toBe(-3)
+    expect(v(plc, 'MAIN.c')).toBe(2)
+    expect(v(plc, 'MAIN.d')).toBe(7)
+    expect(v(plc, 'MAIN.e')).toBe(true)
+    expect(v(plc, 'MAIN.f')).toBe(1)
+    expect(v(plc, 'MAIN.g')).toBe(1234)
+    expect(v(plc, 'MAIN.s1')).toBe('-42')
+    expect(v(plc, 'MAIN.s2')).toBe('1.5')
+    expect(v(plc, 'MAIN.s3')).toBe('TRUE')
+    expect(v(plc, 'MAIN.s4')).toBe('T#1s500ms')
+    expect(v(plc, 'MAIN.t')).toBe(2500)
+    expect(v(plc, 'MAIN.n')).toBe(3000)
+    expect(v(plc, 'MAIN.u')).toBe(44)
+  })
+
+  it('does time arithmetic', () => {
+    const plc = good(prog('a, b, c : TIME; ok : BOOL;', 'a := T#1S + T#500MS; b := a * 2; c := T#1M / 4; ok := a > T#1S AND c = T#15S;'))
+    expect(v(plc, 'MAIN.a')).toBe(1500)
+    expect(v(plc, 'MAIN.b')).toBe(3000)
+    expect(v(plc, 'MAIN.c')).toBe(15000)
+    expect(v(plc, 'MAIN.ok')).toBe(true)
+  })
+})
+
+describe('compile errors read like help', () => {
+  const firstError = (src: string) => errors(run(src))[0] ?? ''
+
+  it('unknown name with a suggestion', () => {
+    expect(firstError(prog('bStart : BOOL;', 'bStrat := TRUE;'))).toMatch(/Unknown name "bStrat".*Did you mean bStart/)
+  })
+  it('unknown type with a suggestion', () => {
+    expect(firstError(prog('x : INTT;', ''))).toMatch(/Unknown type "INTT".*INT/)
+  })
+  it('real to int needs a conversion', () => {
+    expect(firstError(prog('n : INT; r : REAL;', 'n := r;'))).toMatch(/Cannot convert REAL to INT.*REAL_TO_INT/)
+  })
+  it('number to bool', () => {
+    expect(firstError(prog('b : BOOL;', 'b := 1;'))).toMatch(/Use TRUE or FALSE/)
+  })
+  it('= instead of :=', () => {
+    expect(firstError(prog('n : INT;', 'n = 5;'))).toMatch(/Use := to assign/)
+  })
+  it('missing semicolon', () => {
+    expect(firstError(prog('n : INT;', 'n := 5\nn := 6;'))).toMatch(/Missing ";"/)
+  })
+  it('missing END_IF', () => {
+    expect(firstError(prog('n : INT;', 'IF n > 0 THEN n := 1;'))).toMatch(/IF is missing its END_IF/)
+  })
+  it('IF needs a BOOL', () => {
+    expect(firstError(prog('n : INT;', 'IF n THEN n := 1; END_IF'))).toMatch(/IF needs a BOOL condition/)
+  })
+  it('literal out of range', () => {
+    expect(firstError(prog('n : SINT;', 'n := 200;'))).toMatch(/200 does not fit in SINT/)
+  })
+  it('number to TIME', () => {
+    expect(firstError(prog('t : TIME;', 't := 100;'))).toMatch(/T#100ms/)
+  })
+  it('writing a constant', () => {
+    expect(firstError(prog('n : INT;', 'PI := 3.0;'))).toMatch(/CONSTANT/)
+  })
+  it('string concatenation with +', () => {
+    expect(firstError(prog('s : STRING;', "s := 'a' + 'b';"))).toMatch(/CONCAT/)
+  })
+  it('calling a function block type instead of an instance', () => {
+    expect(firstError(prog('b : BOOL;', 'TON(IN := b);'))).toMatch(/Declare an instance/)
+  })
+  it('positional arguments on a function block', () => {
+    expect(firstError(prog('t : TON; b : BOOL;', 't(b, T#1S);'))).toMatch(/Name the inputs/)
+  })
+  it('unknown input name', () => {
+    expect(firstError(prog('t : TON; b : BOOL;', 't(INN := b);'))).toMatch(/TON has no input or output "inn".*Did you mean IN/)
+  })
+  it('writing an output from outside', () => {
+    expect(firstError(prog('t : TON;', 't.Q := TRUE;'))).toMatch(/output of TON/)
+  })
+  it('constant array index out of range', () => {
+    expect(firstError(prog('a : ARRAY[1..3] OF INT;', 'a[4] := 1;'))).toMatch(/Index 4 is outside a, which goes from 1 to 3/)
+  })
+  it('warns about narrowing but still runs', () => {
+    const plc = run(prog('d : DINT := 70000; n : INT;', 'n := d;'))
+    expect(errors(plc)).toEqual([])
+    expect(warnings(plc)[0]).toMatch(/DINT is stored in INT/)
+    expect(v(plc, 'MAIN.n')).toBe(4464)
+  })
+  it('code after END_PROGRAM gets a pointed message', () => {
+    const msgs = errors(run(prog('n : INT;', 'n := 1;') + 'n := 2;\nn := 3;\n'))
+    expect(msgs).toHaveLength(1)
+    expect(msgs[0]).toMatch(/comes after END_PROGRAM.*above END_PROGRAM of MAIN/)
+  })
+  it('reports several errors at once, each on its own line', () => {
+    const plc = run(prog('n : INT;', 'a := 1;\nb := 2;\nn := c;'))
+    expect(errors(plc).length).toBe(3)
+    expect(plc.diags.map(d => d.line)).toEqual([5, 6, 7])
+  })
+})
+
+describe('runtime faults stop the PLC with a useful message', () => {
+  it('division by zero', () => {
+    const plc = run(prog('a : INT := 10; b : INT; c : INT;', 'c := a / b;'))
+    expect(plc.fault?.msg).toMatch(/Division by zero/)
+    expect(plc.fault?.line).toBe(5)
+    expect(plc.scan()).toBe(false)
+  })
+  it('array index out of range', () => {
+    const plc = run(prog('a : ARRAY[0..4] OF INT; i : INT;', 'i := i + 1;\na[i] := i;'), 10)
+    expect(plc.fault?.msg).toMatch(/Index 5 is outside a, which goes from 0 to 4/)
+    expect(plc.cycle).toBe(4)
+  })
+  it('endless WHILE', () => {
+    const plc = run(prog('b : BOOL := TRUE; n : DINT;', 'WHILE b DO n := n + 1; END_WHILE'))
+    expect(plc.fault?.msg).toMatch(/WHILE loop never ends/)
+  })
+  it('the classic FOR over a full BYTE', () => {
+    const plc = run(prog('i : BYTE; n : DINT;', 'FOR i := 0 TO 255 DO n := n + 1; END_FOR'))
+    expect(plc.fault?.msg).toMatch(/i is BYTE and cannot go above 255/)
+  })
+  it('null pointer', () => {
+    const plc = run(prog('p : POINTER TO INT; n : INT;', 'n := p^;'))
+    expect(plc.fault?.msg).toMatch(/null pointer/)
+  })
+  it('endless recursion', () => {
+    const plc = run('FUNCTION F : INT\nVAR_INPUT n : INT; END_VAR\nF := F(n + 1);\nEND_FUNCTION\n' + prog('x : INT;', 'x := F(1);'))
+    expect(plc.fault?.msg).toMatch(/calls itself/)
+  })
+  it('can be reset after a fault', () => {
+    const plc = run(prog('a : INT := 10; b : INT; c : INT; n : INT;', 'n := n + 1; IF n > 3 THEN c := a / b; END_IF'), 10)
+    expect(plc.fault).not.toBeNull()
+    plc.reset()
+    expect(plc.fault).toBeNull()
+    expect(plc.scan()).toBe(true)
+    expect(v(plc, 'MAIN.n')).toBe(1)
+  })
+})
+
+describe('standard function blocks', () => {
+  it('TON switches on after PT and resets when IN drops', () => {
+    const plc = good(prog('t : TON; go : BOOL := TRUE; q : BOOL; et : TIME;', 't(IN := go, PT := T#100MS, Q => q, ET => et);'), 10)
+    expect(v(plc, 'MAIN.q')).toBe(false)     // t = 90 ms
+    expect(v(plc, 'MAIN.et')).toBe(90)
+    plc.scan()                                // t = 100 ms
+    expect(v(plc, 'MAIN.q')).toBe(true)
+    expect(v(plc, 'MAIN.et')).toBe(100)
+    plc.lookup('MAIN.go')!.set!(false)
+    plc.scan()
+    expect(v(plc, 'MAIN.q')).toBe(false)
+    expect(v(plc, 'MAIN.et')).toBe(0)
+  })
+
+  it('TOF holds the output for PT after IN drops', () => {
+    const plc = good(prog('t : TOF; go : BOOL := TRUE;', 't(IN := go, PT := T#50MS);'), 3)
+    expect(v(plc, 'MAIN.t.Q')).toBe(true)
+    plc.lookup('MAIN.go')!.set!(false)
+    for (let i = 0; i < 5; i++) plc.scan()    // 40 ms after the drop
+    expect(v(plc, 'MAIN.t.Q')).toBe(true)
+    plc.scan()
+    expect(v(plc, 'MAIN.t.Q')).toBe(false)
+    expect(v(plc, 'MAIN.t.ET')).toBe(50)
+  })
+
+  it('TP gives one pulse of length PT and ignores retriggers', () => {
+    const plc = good(prog('t : TP; go : BOOL := TRUE;', 't(IN := go, PT := T#30MS);'), 1)
+    expect(v(plc, 'MAIN.t.Q')).toBe(true)
+    plc.lookup('MAIN.go')!.set!(false); plc.scan()
+    plc.lookup('MAIN.go')!.set!(true); plc.scan()
+    expect(v(plc, 'MAIN.t.Q')).toBe(true)
+    plc.scan()                                // 30 ms
+    expect(v(plc, 'MAIN.t.Q')).toBe(false)
+    plc.scan()
+    expect(v(plc, 'MAIN.t.Q')).toBe(false)    // IN still TRUE: no new pulse
+    plc.lookup('MAIN.go')!.set!(false); plc.scan()
+    plc.lookup('MAIN.go')!.set!(true); plc.scan()
+    expect(v(plc, 'MAIN.t.Q')).toBe(true)
+  })
+
+  it('R_TRIG and F_TRIG fire for exactly one cycle', () => {
+    const plc = good(prog('r : R_TRIG; f : F_TRIG; s : BOOL; nr, nf : INT;', 'r(CLK := s); f(CLK := s); IF r.Q THEN nr := nr + 1; END_IF IF f.Q THEN nf := nf + 1; END_IF'), 3)
+    expect([v(plc, 'MAIN.nr'), v(plc, 'MAIN.nf')]).toEqual([0, 0]) // F_TRIG does not fire at start-up
+    plc.lookup('MAIN.s')!.set!(true); plc.scan(); plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.nr'), v(plc, 'MAIN.nf')]).toEqual([1, 0])
+    plc.lookup('MAIN.s')!.set!(false); plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.nr'), v(plc, 'MAIN.nf')]).toEqual([1, 1])
+  })
+
+  it('CTU, CTD and CTUD count edges', () => {
+    const plc = good(prog('up : CTU; dn : CTD; ud : CTUD; clk : BOOL; first : BOOL := TRUE;',
+      'clk := NOT clk;\nup(CU := clk, PV := 3);\ndn(CD := clk, LOAD := first, PV := 2);\nud(CU := clk, CD := FALSE, PV := 2);\nfirst := FALSE;'), 4)
+    expect(v(plc, 'MAIN.up.CV')).toBe(2)
+    expect(v(plc, 'MAIN.up.Q')).toBe(false)
+    plc.scan()
+    expect(v(plc, 'MAIN.up.CV')).toBe(3)
+    expect(v(plc, 'MAIN.up.Q')).toBe(true)
+    expect(v(plc, 'MAIN.dn.CV')).toBe(0)
+    expect(v(plc, 'MAIN.dn.Q')).toBe(true)
+    expect(v(plc, 'MAIN.ud.QU')).toBe(true)
+  })
+
+  it('SR is set-dominant and RS is reset-dominant', () => {
+    const plc = good(prog('a : SR; b : RS;', 'a(SET1 := TRUE, RESET := TRUE); b(SET := TRUE, RESET1 := TRUE);'))
+    expect(v(plc, 'MAIN.a.Q1')).toBe(true)
+    expect(v(plc, 'MAIN.b.Q1')).toBe(false)
+  })
+
+  it('knows the first cycle through _TaskInfo', () => {
+    const plc = good(prog('n : INT; c : UDINT;', 'IF _TaskInfo[GETCURTASKINDEXEX()].FirstCycle THEN n := n + 1; END_IF\nc := _TaskInfo[1].CycleCount;'), 5)
+    expect(v(plc, 'MAIN.n')).toBe(1)
+    expect(v(plc, 'MAIN.c')).toBe(4)
+  })
+})
+
+describe('strings', () => {
+  it('has the Tc2_Standard string functions with 1-based positions', () => {
+    const plc = good(prog('s : STRING := \'Hello World\'; a, b, c, d, e, f : STRING; n, p : INT;', `
+n := LEN(s); a := LEFT(s, 5); b := RIGHT(s, 5); c := MID(s, 3, 7); d := CONCAT(a, '!');
+e := INSERT('Helo', 'l', 2); f := REPLACE('abcdef', 'XY', 2, 3); p := FIND(s, 'World');`))
+    expect(v(plc, 'MAIN.n')).toBe(11)
+    expect(v(plc, 'MAIN.a')).toBe('Hello')
+    expect(v(plc, 'MAIN.b')).toBe('World')
+    expect(v(plc, 'MAIN.c')).toBe('Wor')
+    expect(v(plc, 'MAIN.d')).toBe('Hello!')
+    expect(v(plc, 'MAIN.e')).toBe('Hello')
+    expect(v(plc, 'MAIN.f')).toBe('abXYef')
+    expect(v(plc, 'MAIN.p')).toBe(7)
+  })
+  it('DELETE removes characters', () => {
+    const plc = good(prog('a : STRING;', "a := DELETE('abcdef', 2, 3);"))
+    expect(v(plc, 'MAIN.a')).toBe('abef')
+  })
+  it('cuts strings at their declared length', () => {
+    const plc = good(prog('s : STRING(5);', "s := CONCAT('abc', 'defgh');"))
+    expect(v(plc, 'MAIN.s')).toBe('abcde')
+  })
+  it('compares strings and handles $ escapes', () => {
+    const plc = good(prog("a : STRING := 'It$'s'; eq, lt : BOOL; n : INT;", "eq := a = 'It$'s'; lt := 'abc' < 'abd'; n := LEN('a$Nb');"))
+    expect(v(plc, 'MAIN.a')).toBe("It's")
+    expect(v(plc, 'MAIN.eq')).toBe(true)
+    expect(v(plc, 'MAIN.lt')).toBe(true)
+    expect(v(plc, 'MAIN.n')).toBe(3)
+  })
+})
+
+describe('data types', () => {
+  it('copies structs and arrays by value', () => {
+    const src = `
+TYPE ST_Point : STRUCT x : INT; y : INT := 5; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR
+  a : ST_Point := (x := 1);
+  b : ST_Point;
+  arr1 : ARRAY[1..3] OF INT := [1, 2, 3];
+  arr2 : ARRAY[1..3] OF INT;
+END_VAR
+b := a; b.x := 99;
+arr2 := arr1; arr2[1] := 99;
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.a.x')).toBe(1)
+    expect(v(plc, 'MAIN.a.y')).toBe(5)
+    expect(v(plc, 'MAIN.b.x')).toBe(99)
+    expect(v(plc, 'MAIN.b.y')).toBe(5)
+    expect(v(plc, 'MAIN.arr1[1]')).toBe(1)
+    expect(v(plc, 'MAIN.arr2[1]')).toBe(99)
+  })
+
+  it('handles nested structs, arrays of structs and multi-dimensional arrays', () => {
+    const src = `
+TYPE ST_Axis : STRUCT pos : REAL; limits : ARRAY[0..1] OF REAL := [-10.0, 10.0]; END_STRUCT END_TYPE
+TYPE ST_Machine : STRUCT name : STRING(20) := 'M1'; axes : ARRAY[1..3] OF ST_Axis; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR
+  m : ST_Machine;
+  grid : ARRAY[0..2, 0..3] OF INT;
+  i, j : INT;
+  total : INT;
+  rep : ARRAY[0..7] OF INT := [3(7), 2(1, 2)];
+END_VAR
+m.axes[2].pos := 4.5;
+m.axes[3].limits[1] := 20.0;
+FOR i := 0 TO 2 DO FOR j := 0 TO 3 DO grid[i, j] := i * 10 + j; END_FOR END_FOR
+total := grid[2, 3] + grid[1, 0];
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.m.name')).toBe('M1')
+    expect(v(plc, 'MAIN.m.axes[2].pos')).toBe(4.5)
+    expect(v(plc, 'MAIN.m.axes[1].limits[0]')).toBe(-10)
+    expect(v(plc, 'MAIN.m.axes[3].limits[1]')).toBe(20)
+    expect(v(plc, 'MAIN.total')).toBe(33)
+    expect(v(plc, 'MAIN.grid[2, 3]')).toBe(23)
+    expect(plc.lookup('MAIN.rep')!.get()).toEqual([7, 7, 7, 1, 2, 1, 2, 0])
+  })
+
+  it('supports enums with explicit values, base types and qualified_only', () => {
+    const src = `
+{attribute 'qualified_only'}
+{attribute 'strict'}
+TYPE E_Color : (Red := 10, Green, Blue := 20) UINT; END_TYPE
+TYPE E_Loose : (First, Second, Third); END_TYPE
+PROGRAM MAIN
+VAR
+  c : E_Color := E_Color.Green; n : INT; l : E_Loose; s : UINT;
+END_VAR
+n := c; l := Third;
+IF c = E_Color.Green THEN c := E_Color.Blue; END_IF
+s := SIZEOF(c);
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.n')).toBe(11)
+    expect(v(plc, 'MAIN.c')).toBe(20)
+    expect(v(plc, 'MAIN.l')).toBe(2)
+    expect(v(plc, 'MAIN.s')).toBe(2)
+    expect(formatValue(plc.lookup('MAIN.c')!.type, 20)).toBe('Blue')
+    expect(errors(run(src.replace('c := E_Color.Blue', 'c := Blue')))[0]).toMatch(/qualified_only/)
+    expect(errors(run(src.replace('c := E_Color.Blue', 'c := 20')))).toEqual([]) // a constant that matches a value is fine
+    expect(errors(run(src.replace('c := E_Color.Blue', 'c := 15')))[0]).toMatch(/strict enum/)
+  })
+
+  it('uses global constants in array bounds and string lengths', () => {
+    const plc = good({
+      'GVL.st': 'VAR_GLOBAL CONSTANT\n  MAX_ITEMS : INT := 4;\n  NAME_LEN : INT := MAX_ITEMS * 2;\nEND_VAR',
+      'MAIN.st': prog('a : ARRAY[1..MAX_ITEMS] OF INT; s : STRING(NAME_LEN); n : INT;', "a[MAX_ITEMS] := 7; s := '123456789'; n := GVL.MAX_ITEMS + UPPER_BOUND(a, 1);"),
+    })
+    expect(v(plc, 'MAIN.a[4]')).toBe(7)
+    expect(v(plc, 'MAIN.s')).toBe('12345678')
+    expect(v(plc, 'MAIN.n')).toBe(8)
+  })
+
+  it('follows pointers and references', () => {
+    const src = `
+TYPE ST_D : STRUCT v : INT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR
+  a, b : INT; p : POINTER TO INT; r : REFERENCE TO INT; d : ST_D; pd : POINTER TO ST_D;
+  valid, isNull : BOOL;
+END_VAR
+p := ADR(a); p^ := 5;
+r REF= b; r := 9;
+pd := ADR(d); pd^.v := 3;
+valid := __ISVALIDREF(r);
+isNull := p = 0;
+IF p <> 0 THEN p := 0; END_IF
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.a')).toBe(5)
+    expect(v(plc, 'MAIN.b')).toBe(9)
+    expect(v(plc, 'MAIN.d.v')).toBe(3)
+    expect(v(plc, 'MAIN.valid')).toBe(true)
+    expect(v(plc, 'MAIN.isNull')).toBe(false)
+    expect(v(plc, 'MAIN.p')).toBeNull()
+  })
+})
+
+describe('functions and function blocks', () => {
+  it('calls functions with positional and named arguments, outputs and VAR_IN_OUT', () => {
+    const src = `
+FUNCTION F_Scale : REAL
+VAR_INPUT raw : INT; lo : REAL; hi : REAL := 100.0; END_VAR
+VAR_OUTPUT clipped : BOOL; END_VAR
+VAR t : REAL; END_VAR
+t := INT_TO_REAL(raw) / 32767.0;
+clipped := t > 1.0;
+F_Scale := lo + t * (hi - lo);
+END_FUNCTION
+
+FUNCTION F_Swap : BOOL
+VAR_IN_OUT a, b : INT; END_VAR
+VAR tmp : INT; END_VAR
+tmp := a; a := b; b := tmp; F_Swap := TRUE;
+END_FUNCTION
+
+PROGRAM MAIN
+VAR
+  r1, r2 : REAL; c : BOOL; x : INT := 1; y : INT := 2; ok : BOOL;
+END_VAR
+r1 := F_Scale(32767, 0.0, 50.0);
+r2 := F_Scale(raw := 16384, lo := 0.0, clipped => c);
+ok := F_Swap(x, y);
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.r1')).toBe(50)
+    expect(v(plc, 'MAIN.r2')).toBeCloseTo(50.0015, 3)
+    expect(v(plc, 'MAIN.x')).toBe(2)
+    expect(v(plc, 'MAIN.y')).toBe(1)
+  })
+
+  it('keeps state per function block instance', () => {
+    const src = `
+FUNCTION_BLOCK FB_Counter
+VAR_INPUT bCount : BOOL; nStep : INT := 1; END_VAR
+VAR_OUTPUT nValue : INT; END_VAR
+VAR rtrig : R_TRIG; END_VAR
+rtrig(CLK := bCount);
+IF rtrig.Q THEN nValue := nValue + nStep; END_IF
+END_FUNCTION_BLOCK
+
+PROGRAM MAIN
+VAR a, b : FB_Counter; arr : ARRAY[1..2] OF FB_Counter; clk : BOOL; total : INT; END_VAR
+clk := NOT clk;
+a(bCount := clk);
+b(bCount := clk, nStep := 10);
+arr[2](bCount := clk, nStep := 100);
+total := a.nValue + b.nValue + arr[2].nValue + arr[1].nValue;
+END_PROGRAM`
+    const plc = good(src, 6)
+    expect(v(plc, 'MAIN.a.nValue')).toBe(3)
+    expect(v(plc, 'MAIN.b.nValue')).toBe(30)
+    expect(v(plc, 'MAIN.total')).toBe(333)
+  })
+
+  it('lets local variables of a function block be read from outside, but not written', () => {
+    const src = 'FUNCTION_BLOCK FB_A\nVAR secret : INT := 4; END_VAR\nEND_FUNCTION_BLOCK\n' + prog('a : FB_A; n : INT;', 'n := a.secret;')
+    expect(v(good(src), 'MAIN.n')).toBe(4)
+    expect(errors(run(src.replace('n := a.secret;', 'a.secret := 1;')))[0]).toMatch(/local variable of FB_A.*only be read/)
+  })
+
+  it('fills unnamed arguments in declaration order and lets actions take the inputs of their block', () => {
+    const src = `
+FUNCTION F_Mix : INT
+VAR_INPUT a : INT; END_VAR
+VAR_IN_OUT acc : INT; END_VAR
+VAR_INPUT b : INT; END_VAR
+acc := acc + a * b;
+F_Mix := acc;
+END_FUNCTION
+FUNCTION_BLOCK FB_Log
+VAR_INPUT nCode : INT; END_VAR
+VAR_OUTPUT nLast : INT; nCalls : INT; END_VAR
+ACTION Error:
+nLast := nCode; nCalls := nCalls + 1;
+END_ACTION
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR total : INT := 1; r : INT; log : FB_Log; last : INT; END_VAR
+r := F_Mix(2, total, 5);
+log.Error(nCode := 42, nLast => last);
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.total')).toBe(11)
+    expect(v(plc, 'MAIN.r')).toBe(11)
+    expect(v(plc, 'MAIN.last')).toBe(42)
+  })
+
+  it('supports methods and properties that return a reference', () => {
+    const src = `
+TYPE ST_Cfg : STRUCT n : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB_Store
+VAR _cfg : ST_Cfg; _items : ARRAY[1..3] OF INT; END_VAR
+METHOD Item : REFERENCE TO INT
+VAR_INPUT i : INT; END_VAR
+Item REF= _items[i];
+END_METHOD
+PROPERTY Cfg : REFERENCE TO ST_Cfg
+GET
+Cfg REF= _cfg;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR s : FB_Store; r : REFERENCE TO INT; a, b : INT; END_VAR
+s.Item(2) := 7;
+r REF= s.Item(3);
+r := 9;
+s.Cfg.n := 5;
+a := s.Item(2) + s.Item(3);
+b := s.Cfg.n;
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.a')).toBe(16)
+    expect(v(plc, 'MAIN.b')).toBe(5)
+  })
+
+  it('supports methods, properties, THIS^ and FB_init', () => {
+    const src = `
+FUNCTION_BLOCK FB_Tank
+VAR
+  _level : REAL;
+  _capacity : REAL;
+END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; rCapacity : REAL; END_VAR
+_capacity := rCapacity;
+END_METHOD
+METHOD Fill : BOOL
+VAR_INPUT rAmount : REAL; END_VAR
+_level := MIN(_level + rAmount, _capacity);
+Fill := THIS^.Full;
+END_METHOD
+PROPERTY Level : REAL
+GET
+Level := _level;
+END_GET
+SET
+_level := LIMIT(0.0, Level, _capacity);
+END_SET
+END_PROPERTY
+PROPERTY Full : BOOL
+GET
+Full := _level >= _capacity;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+
+PROGRAM MAIN
+VAR tank : FB_Tank(rCapacity := 10.0); f1, f2 : BOOL; lvl : REAL; END_VAR
+f1 := tank.Fill(4.0);
+f2 := tank.Fill(rAmount := 8.0);
+lvl := tank.Level;
+tank.Level := 3.0;
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.f1')).toBe(false)
+    expect(v(plc, 'MAIN.f2')).toBe(true)
+    expect(v(plc, 'MAIN.lvl')).toBe(10)
+    expect(v(plc, 'MAIN.tank._level')).toBe(3)
+    expect(errors(run(src.replace('tank.Level := 3.0;', 'tank.Full := TRUE;')))[0]).toMatch(/no SET part/)
+  })
+
+  it('supports inheritance, overriding, SUPER^ and interfaces', () => {
+    const src = `
+INTERFACE I_Shape
+METHOD Area : REAL
+END_METHOD
+PROPERTY Name : STRING
+END_PROPERTY
+END_INTERFACE
+
+FUNCTION_BLOCK ABSTRACT FB_Shape IMPLEMENTS I_Shape
+VAR _name : STRING := 'shape'; nCalls : INT; END_VAR
+METHOD ABSTRACT Area : REAL
+END_METHOD
+METHOD Describe : STRING
+Describe := CONCAT(_name, ' ok');
+END_METHOD
+PROPERTY Name : STRING
+GET
+Name := _name;
+END_GET
+END_PROPERTY
+nCalls := nCalls + 1;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_Rect EXTENDS FB_Shape
+VAR_INPUT w, h : REAL; END_VAR
+METHOD Area : REAL
+Area := w * h;
+END_METHOD
+METHOD Describe : STRING
+Describe := CONCAT('rect: ', SUPER^.Describe());
+END_METHOD
+SUPER^();
+_name := 'rect';
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_Circle EXTENDS FB_Shape
+VAR_INPUT r : REAL; END_VAR
+METHOD Area : REAL
+Area := 3.0 * r * r;
+END_METHOD
+END_FUNCTION_BLOCK
+
+PROGRAM MAIN
+VAR
+  rect : FB_Rect; circle : FB_Circle;
+  shapes : ARRAY[1..2] OF I_Shape;
+  i : INT; total : REAL; d : STRING; n : STRING; none : I_Shape; isNone : BOOL;
+END_VAR
+rect(w := 2.0, h := 3.0);
+circle.r := 1.0;
+shapes[1] := rect; shapes[2] := circle;
+total := 0.0;
+FOR i := 1 TO 2 DO total := total + shapes[i].Area(); END_FOR
+d := rect.Describe();
+n := shapes[1].Name;
+isNone := none = 0;
+END_PROGRAM`
+    const plc = good(src, 2)
+    expect(v(plc, 'MAIN.total')).toBe(9)
+    expect(v(plc, 'MAIN.d')).toBe('rect: rect ok')
+    expect(v(plc, 'MAIN.n')).toBe('rect')
+    expect(v(plc, 'MAIN.rect.nCalls')).toBe(2)
+    expect(v(plc, 'MAIN.isNone')).toBe(true)
+    expect(errors(run(src.replace('rect : FB_Rect;', 'rect : FB_Rect; bad : FB_Shape;')))[0]).toMatch(/ABSTRACT/)
+    expect(errors(run(src.replace('METHOD Area : REAL\nArea := 3.0 * r * r;\nEND_METHOD', '')))[0]).toMatch(/Area/)
+    const faulty = run(src.replace('isNone := none = 0;', 'total := none.Area();'))
+    expect(faulty.fault?.msg).toMatch(/points at nothing/)
+  })
+
+  it('supports actions', () => {
+    const src = `
+FUNCTION_BLOCK FB_A
+VAR n : INT; END_VAR
+VAR_OUTPUT out : INT; END_VAR
+Bump();
+Bump();
+out := n;
+ACTION Bump:
+n := n + 1;
+END_ACTION
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR a : FB_A; END_VAR
+a();
+a.Bump();
+END_PROGRAM`
+    const plc = good(src)
+    expect(v(plc, 'MAIN.a.n')).toBe(3)
+  })
+
+  it('lets programs call each other and read each other’s variables', () => {
+    const plc = good({
+      'PRG_Io.st': 'PROGRAM PRG_Io\nVAR nScans : INT; END_VAR\nnScans := nScans + 1;\nEND_PROGRAM',
+      'MAIN.st': prog('n : INT;', 'PRG_Io();\nn := PRG_Io.nScans * 2;'),
+    }, 3)
+    expect(v(plc, 'MAIN.n')).toBe(6)
+  })
+})
+
+describe('global variables and I/O', () => {
+  it('reaches globals with and without the list name', () => {
+    const plc = good({
+      'GVL_IO.st': 'VAR_GLOBAL\n  bStart AT %I* : BOOL; // start button\n  bMotor AT %Q* : BOOL;\n  nSpeed AT %QW10 : INT;\nEND_VAR',
+      'MAIN.st': prog('', 'bMotor := GVL_IO.bStart;\nGVL_IO.nSpeed := 42;'),
+    })
+    expect(plc.io.map(p => `${p.dir}:${p.name}`)).toEqual(['in:bStart', 'out:bMotor', 'out:nSpeed'])
+    expect(plc.io[0].comment).toBe('start button')
+    plc.io[0].sym.set!(true)
+    plc.scan()
+    expect(v(plc, 'GVL_IO.bMotor')).toBe(true)
+    expect(v(plc, 'bMotor')).toBe(true)
+  })
+
+  it('honours qualified_only on a global variable list', () => {
+    const files = {
+      'GVL.st': "{attribute 'qualified_only'}\nVAR_GLOBAL\n  x : INT := 3;\nEND_VAR",
+      'MAIN.st': prog('n : INT;', 'n := GVL.x;'),
+    }
+    expect(v(good(files), 'MAIN.n')).toBe(3)
+    expect(errors(run({ ...files, 'MAIN.st': prog('n : INT;', 'n := x;') }))[0]).toMatch(/qualified_only.*GVL\.x/)
+  })
+})
+
+describe('online change', () => {
+  it('keeps values when the code is edited while running', () => {
+    const a = good(prog('n : INT; t : TON; keep : REAL := 1.0;', 'n := n + 1; t(IN := TRUE, PT := T#1S); keep := keep + 0.5;'), 20)
+    const b = new Plc([{ name: 'MAIN.st', text: prog('n : INT; t : TON; keep : REAL := 1.0; added : INT := 7; ', 'n := n + 10; t(IN := TRUE, PT := T#1S); added := added + 1;') }])
+    const stats = b.adopt(a)
+    expect(stats.reinit).toEqual([])
+    expect(v(b, 'MAIN.n')).toBe(20)
+    expect(v(b, 'MAIN.keep')).toBe(11)
+    expect(v(b, 'MAIN.t.ET')).toBe(190)
+    b.scan()
+    expect(v(b, 'MAIN.n')).toBe(30)
+    expect(v(b, 'MAIN.added')).toBe(8)
+    expect(v(b, 'MAIN.t.ET')).toBe(200)
+    expect(b.cycle).toBe(21)
+  })
+
+  it('gives a variable its new start value when that was edited, and keeps the rest', () => {
+    const a = good(prog('tHalf : TIME := T#500MS; n : INT := 3; t : TON := (PT := T#1S);', 'n := n + 1;'), 10)
+    const b = new Plc([{ name: 'MAIN.st', text: prog('tHalf : TIME := T#100MS; n : INT := 3; t : TON := (PT  :=  T#1S);', 'n := n + 1;') }])
+    const stats = b.adopt(a)
+    expect(stats.reinit).toEqual(['MAIN.tHalf'])
+    expect(v(b, 'MAIN.tHalf')).toBe(100)
+    expect(v(b, 'MAIN.n')).toBe(13)
+  })
+
+  it('starts a variable fresh when its type changed', () => {
+    const a = good(prog('n : INT := 5; x : INT := 1;', 'n := n + 1;'), 3)
+    const b = new Plc([{ name: 'MAIN.st', text: prog('n : REAL; x : INT := 1;', 'x := x + 1;').replace('n : REAL;', 'n : REAL := 5;') }])
+    const stats = b.adopt(a)
+    expect(stats.reinit).toEqual(['MAIN.n'])
+    expect(v(b, 'MAIN.x')).toBe(1)
+    expect(v(b, 'MAIN.n')).toBe(5)
+  })
+})
+
+describe('the watch window API', () => {
+  it('lists programs and global lists, hides library internals, and writes values', () => {
+    const plc = good({
+      'GVL.st': 'VAR_GLOBAL\n  gCount : INT;\nEND_VAR',
+      'MAIN.st': prog('t : TON; s : STRING := \'x\'; e : (A, B);', 't(IN := TRUE, PT := T#1S);'),
+    })
+    const roots = plc.symbols()
+    expect(roots.map(r => r.name)).toEqual(['MAIN', 'GVL'])
+    const timer = plc.lookup('MAIN.t')!
+    expect(timer.children!().map(c => c.name)).toEqual(['IN', 'PT', 'Q', 'ET'])
+    plc.lookup('GVL.gCount')!.set!(70000)
+    expect(v(plc, 'GVL.gCount')).toBe(4464)
+    plc.lookup('MAIN.s')!.set!('hello')
+    expect(v(plc, 'MAIN.s')).toBe('hello')
+  })
+
+  it('collects inline probes for program code', () => {
+    const plc = good(prog('n : INT; b : BOOL;', 'n := n + 1;\nb := n > 2;'), 3)
+    const texts = plc.probes.map(p => plc.files[0].text.slice(p.pos, p.end))
+    expect(texts).toContain('n')
+    expect(plc.probes.find(p => plc.files[0].text.slice(p.pos, p.end) === 'n')!.get()).toBe(3)
+  })
+})

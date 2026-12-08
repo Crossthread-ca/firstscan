@@ -1,0 +1,31 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-00000000000a}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    bSafe    : BOOL;    // everything that must be TRUE before the motor may run
+    fbClock  : TON;     // clock for the blinking fault lamp
+    bBlink   : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Stop, emergency stop and overload are wired so that
+// a broken wire reads the same as "stop".
+bSafe := bStop AND bEStop AND NOT bOverload;
+
+// Seal-in circuit: Start switches the motor on,
+// and the motor's own state keeps it on after the button is released.
+bMotor := (bStart OR bMotor) AND bSafe;
+
+bLampRun := bMotor;
+
+// Fault lamp: blinking while the overload relay is tripped,
+// steady while the emergency stop is locked.
+fbClock(IN := NOT fbClock.Q, PT := T#300MS);
+IF fbClock.Q THEN
+    bBlink := NOT bBlink;
+END_IF
+bLampFault := (bOverload AND bBlink) OR NOT bEStop;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Tests" Id="{f1257ca4-0000-4000-8000-000000000018}" SpecialFunc="None">
+    <Declaration><![CDATA[// Unit tests in the style of TcUnit (tcunit.org).
+// Each method is one test. The results appear under Messages.
+FUNCTION_BLOCK FB_Tests EXTENDS TcUnit.FB_TestSuite
+VAR
+    fbDebounce : FB_Debounce;
+    fbWait     : TON;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[Clamp_KeepsValuesInRange();
+Debounce_IgnoresShortPulses();]]></ST>
+    </Implementation>
+    <Method Name="Clamp_KeepsValuesInRange" Id="{f1257ca4-0000-4000-8000-000000000019}">
+      <Declaration><![CDATA[METHOD Clamp_KeepsValuesInRange]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('Clamp_KeepsValuesInRange');
+
+AssertEquals_INT(Expected := 10, Actual := F_Clamp(15, 0, 10), Message := 'above the range');
+AssertEquals_INT(Expected := 0,  Actual := F_Clamp(-3, 0, 10), Message := 'below the range');
+AssertEquals_INT(Expected := 5,  Actual := F_Clamp(5, 0, 10),  Message := 'inside the range');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Debounce_IgnoresShortPulses" Id="{f1257ca4-0000-4000-8000-00000000001a}">
+      <Declaration><![CDATA[METHOD Debounce_IgnoresShortPulses]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('Debounce_IgnoresShortPulses');
+
+fbDebounce(bIn := TRUE);
+fbWait(IN := TRUE, PT := T#40MS);
+
+IF NOT fbWait.Q THEN
+    AssertFalse(Condition := fbDebounce.bOut, Message := 'the output came on too early');
+END_IF
+IF fbDebounce.bOut THEN
+    AssertTrue(Condition := fbWait.Q, Message := 'the output came on before 40 ms');
+    TEST_FINISHED();
+END_IF]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

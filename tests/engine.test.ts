@@ -994,8 +994,13 @@ describe('memory as bytes', () => {
     expect(over.fault?.msg).toBe('MEMCPY: 8 bytes were to be written, but what the pointer points to has room for only 4')
     const past = run(prog('a : ARRAY[0..3] OF BYTE; p : POINTER TO BYTE; x : BYTE;', 'p := ADR(a); p := p + 4; x := p^;'))
     expect(past.fault?.msg).toBe('The pointer points outside its array: element 4 of 4')
-    const single = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 2;'))
-    expect(single.fault?.msg).toMatch(/points to a single variable/)
+    // behind a single variable there is nothing: the pointer may stand at its end, but not read there or go further
+    const single = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 2; n := p^;'))
+    expect(single.fault?.msg).toBe('The pointer is 2 bytes into a variable of 2 bytes: there are no 2 bytes to read there')
+    const further = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 4;'))
+    expect(further.fault?.msg).toBe('The pointer was moved 4 bytes from the start of a variable that has 2 bytes')
+    const block = run(prog('t : TON; p : POINTER TO TON;', 'p := ADR(t); p := p + 1;'))
+    expect(block.fault?.msg).toMatch(/points to a function block or an interface/)
     const zero = run(prog('p : POINTER TO BYTE; b : ARRAY[0..3] OF BYTE;', 'MEMCPY(p, ADR(b), 4);'))
     expect(zero.fault?.msg).toMatch(/through a pointer that is 0/)
   })
@@ -1322,5 +1327,60 @@ END_FUNCTION_BLOCK
     expect(v(plc, 'MAIN.addr')).toBe(v(plc, 'MAIN.addr2'))
     expect(v(plc, 'MAIN.addr')).not.toBe(0)
     expect(v(plc, 'MAIN.none')).toBe(0)       // a reference that is not bound has no place
+  })
+})
+
+describe('FB_init of a function block that extends another', () => {
+  it('runs the FB_init of the base first, with the same values', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Object
+VAR_OUTPUT nParent : INT; sTrace : STRING; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ParentId : INT; END_VAR
+nParent := ParentId; sTrace := CONCAT(sTrace, 'object ');
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Component EXTENDS FB_Object
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; Parent : INT; nExtra : INT; END_VAR
+sTrace := CONCAT(sTrace, CONCAT('component', INT_TO_STRING(nExtra)));
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Valve EXTENDS FB_Component
+END_FUNCTION_BLOCK
+` + prog('a : FB_Component(7, 2); b : FB_Valve(9, 3); c : FB_Object(4); list : ARRAY[1..2] OF FB_Component(5, 1); n : INT;', 'n := list[2].nParent;'))
+    expect([v(plc, 'MAIN.a.nParent'), v(plc, 'MAIN.a.sTrace')]).toEqual([7, 'object component2'])
+    expect([v(plc, 'MAIN.b.nParent'), v(plc, 'MAIN.b.sTrace')]).toEqual([9, 'object component3'])
+    expect([v(plc, 'MAIN.c.nParent'), v(plc, 'MAIN.c.sTrace'), v(plc, 'MAIN.n')]).toEqual([4, 'object ', 5])
+  })
+})
+
+describe('a pointer through the bytes of one variable', () => {
+  it('reads a string byte by byte, as a checksum does', () => {
+    const plc = good(`FUNCTION ByteSum : UINT\nVAR_INPUT In : STRING(40); END_VAR\nVAR p, q : POINTER TO BYTE; i : INT; END_VAR\np := ADR(In);\nFOR i := 0 TO LEN(In) - 1 DO\n  q := p + INT_TO_UINT(i);\n  ByteSum := ByteSum + q^;\nEND_FOR\nEND_FUNCTION\n`
+      + prog(`s : STRING(10) := 'pump'; p : POINTER TO BYTE; first, third, viaIndex : BYTE; sum : UINT; d : DWORD := 16#11223344; pd : POINTER TO BYTE; lo, hi : BYTE;
+      pw : POINTER TO WORD; w : WORD; back, same, moved : BOOL;`, `
+      sum := ByteSum('AB');
+      p := ADR(s); first := p^; third := (p + 2)^; viaIndex := p[3];
+      (p + 1)^ := 16#55;                 // 'U'
+      p[4] := 16#73;                     // an s at the end, where the zero was: the next byte is still zero
+      pd := ADR(d); lo := pd^; hi := pd[3];
+      pd[1] := 16#AA;
+      pw := ADR(d); pw := pw + 2; w := pw^;
+      back := (p + 3) - 3 = p; same := p + 2 = ADR(s) + 2; moved := p + 2 <> p;`))
+    expect([v(plc, 'MAIN.sum'), v(plc, 'MAIN.first'), v(plc, 'MAIN.third'), v(plc, 'MAIN.viaIndex')]).toEqual([65 + 66, 0x70, 0x6d, 0x70])
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.lo'), v(plc, 'MAIN.hi'), v(plc, 'MAIN.d'), v(plc, 'MAIN.w')]).toEqual(['pUmps', 0x44, 0x11, 0x1122aa44, 0x1122])
+    expect([v(plc, 'MAIN.back'), v(plc, 'MAIN.same'), v(plc, 'MAIN.moved')]).toEqual([true, true, true])
+  })
+
+  it('reaches into a structure and stops at its end', () => {
+    const src = 'TYPE ST_Rec : STRUCT a : BYTE; b : BYTE; n : UINT; END_STRUCT END_TYPE\n'
+    const plc = good(src + prog('r : ST_Rec; p : POINTER TO BYTE; pn : POINTER TO UINT; n : UINT;', 'r.b := 9; r.n := 16#1234; p := ADR(r); p[0] := 7; n := p[1] + p[2]; pn := ADR(r) + 2; pn^ := pn^ + 1;'))
+    expect([v(plc, 'MAIN.r.a'), v(plc, 'MAIN.n'), v(plc, 'MAIN.r.n')]).toEqual([7, 9 + 0x34, 0x1235])
+    const over = run(src + prog('r : ST_Rec; p : POINTER TO BYTE; x : BYTE;', 'p := ADR(r); x := p[4];'))
+    over.scan()
+    expect(over.fault?.msg).toMatch(/4 bytes into a variable of 4 bytes/)
+    const far = run(src + prog('r : ST_Rec; p : POINTER TO BYTE;', 'p := ADR(r) + 9;'))
+    far.scan()
+    expect(far.fault?.msg).toMatch(/moved 9 bytes from the start of a variable that has 4 bytes/)
   })
 })

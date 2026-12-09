@@ -8,7 +8,7 @@
 // stops the program with a message, where a controller would quietly read or overwrite
 // whatever lies next to it.
 
-import { Ref, alignOf, sizeOf, wrapFor, type Type } from './types'
+import { Ref, T, VIEW, alignOf, sizeOf, wrapFor, type Type } from './types'
 
 type Fail = (msg: string) => never
 
@@ -125,8 +125,41 @@ function target(p: Ref): { type: Type | undefined; array?: any[]; index?: number
 }
 
 /** How many bytes can be reached through a pointer. */
+// ───────── a pointer into the middle of a variable ─────────
+// pByte := ADR(sText) + 3 points at the fourth byte of the string. Such a pointer holds on to
+// the variable and counts bytes into it; what it reads and writes are bytes of that variable.
+
+interface View { base: Ref; offset: number }
+const viewOf = (p: Ref): View | undefined => p.o[VIEW]
+
+function view(base: Ref, offset: number, type: Type, fail: Fail): Ref {
+  const size = sizeOf(type)
+  const holder = {
+    [VIEW]: { base, offset } as View,
+    get v(): any {
+      const all = toBytes(base.t!, base.v)
+      if (offset < 0 || offset + size > all.length) return fail(`The pointer is ${offset} bytes into a variable of ${all.length} bytes: there are no ${size} bytes to read there`)
+      let out: any
+      fromBytes(type, all.slice(offset, offset + size), undefined, x => { out = x })
+      return out
+    },
+    set v(x: any) {
+      const all = toBytes(base.t!, base.v)
+      if (offset < 0 || offset + size > all.length) { fail(`The pointer is ${offset} bytes into a variable of ${all.length} bytes: there is no room for ${size} bytes there`); return }
+      const part = toBytes(type, x)
+      for (let i = 0; i < size; i++) all[offset + i] = part[i]
+      fromBytes(base.t!, all, base.v, y => { base.v = y })
+    },
+  }
+  return new Ref(holder, 'v', type)
+}
+
+const plain = (t: Type) => t.k === 'bool' || t.k === 'int' || t.k === 'real' || t.k === 'time' || t.k === 'enum'
+
 export function reach(p: any): number {
   if (!(p instanceof Ref)) return 0
+  const w = viewOf(p)
+  if (w) return Math.max(0, sizeOf(w.base.t!) - w.offset)
   const t = target(p)
   if (t.array) return t.type ? Math.max(0, t.array.length - t.index!) * sizeOf(t.type) : Math.max(0, t.array.length - t.index!)
   if (t.type) return sizeOf(t.type)
@@ -139,6 +172,8 @@ export function readAt(p: any, n: number, fail: Fail): number[] {
   if (!(p instanceof Ref)) return fail(`${n} bytes were to be read through a pointer that is 0`)
   const have = reach(p)
   if (n > have) return fail(`${n} bytes were to be read, but what the pointer points to has only ${have}`)
+  const w = viewOf(p)
+  if (w) return toBytes(w.base.t!, w.base.v).slice(w.offset, w.offset + n)
   const t = target(p)
   if (t.array) {
     if (!t.type) return t.array.slice(t.index!, t.index! + n).map(x => Number(x) & 0xff)
@@ -158,6 +193,13 @@ export function writeAt(p: any, bytes: number[], fail: Fail): void {
   if (!(p instanceof Ref)) return fail(`${n} bytes were to be written through a pointer that is 0`)
   const have = reach(p)
   if (n > have) return fail(`${n} bytes were to be written, but what the pointer points to has room for only ${have}`)
+  const w = viewOf(p)
+  if (w) {
+    const all = toBytes(w.base.t!, w.base.v)
+    for (let i = 0; i < n; i++) all[w.offset + i] = bytes[i]
+    fromBytes(w.base.t!, all, w.base.v, y => { w.base.v = y })
+    return
+  }
   const t = target(p)
   if (t.array && t.type) {
     const es = sizeOf(t.type), arr = t.array
@@ -178,14 +220,26 @@ export function writeAt(p: any, bytes: number[], fail: Fail): void {
   for (let i = 0; i < n; i++) (p.v as any[])[i] = bytes[i]
 }
 
-/** Moves a pointer by a number of bytes. That only means something inside an array. */
+/** Moves a pointer by a number of bytes: from element to element of an array, or byte by byte through one variable. */
 export function stepPointer(p: any, bytes: number, fail: Fail): Ref | null {
   if (bytes === 0) return p
   if (!(p instanceof Ref)) return fail('A pointer that is 0 was moved. Give it an address with ADR(…) first')
+  const w = viewOf(p)
+  if (w) {
+    const to = w.offset + bytes, size = sizeOf(w.base.t!)
+    if (to < 0 || to > size) return fail(`The pointer was moved to byte ${to} of a variable that has ${size} bytes`)
+    return to === 0 ? w.base : view(w.base, to, p.t ?? T.BYTE, fail)
+  }
   let array: any[], index: number, elem: Type | undefined
   if (Array.isArray(p.o) && typeof p.k === 'number') { array = p.o; index = p.k; elem = p.t }
   else if (Array.isArray(p.v)) { array = p.v; index = 0; elem = p.t?.k === 'array' ? p.t.elem : undefined }
-  else return fail('This pointer points to a single variable. FirstScan can only move a pointer inside an array')
+  else if (p.t && (p.t.k === 'string' || p.t.k === 'struct' || plain(p.t))) {
+    // into the bytes of a single variable: a string, a structure, a number
+    const size = sizeOf(p.t)
+    if (bytes < 0 || bytes > size) return fail(`The pointer was moved ${bytes} bytes from the start of a variable that has ${size} bytes`)
+    return view(p, bytes, T.BYTE, fail)
+  }
+  else return fail('This pointer points to a function block or an interface. FirstScan can only move a pointer inside an array, a structure, a string or a number')
   const es = elem ? sizeOf(elem) : 1
   if (bytes % es !== 0) return fail(`A pointer into an array of ${es}-byte elements was moved by ${bytes} bytes. FirstScan can only point at whole elements`)
   return new Ref(array, index + bytes / es, elem)
@@ -193,11 +247,19 @@ export function stepPointer(p: any, bytes: number, fail: Fail): Ref | null {
 
 /** For p^ and p[i]: the place a pointer names, when the pointer is to an array but is used as one to its elements. */
 export function elementRef(p: Ref, wanted: Type, fail: Fail): Ref {
+  // a pointer into the middle of a variable reads what the pointer is declared for
+  const w = viewOf(p)
+  if (w) return plain(wanted) && p.t !== wanted ? view(w.base, w.offset, wanted, fail) : p
   if (Array.isArray(p.o) && typeof p.k === 'number') {
     if (p.k < 0 || p.k >= p.o.length) return fail(`The pointer points outside its array: element ${p.k} of ${p.o.length}`)
     return p
   }
   if (wanted.k !== 'array' && Array.isArray(p.v)) return p.v.length ? new Ref(p.v, 0, p.t?.k === 'array' ? p.t.elem : wanted) : fail('The pointer points to an empty array')
+  // POINTER TO BYTE := ADR(sText): p^ is the first byte of the string, not the string
+  if (p.t && plain(wanted) && (p.t.k === 'string' || p.t.k === 'struct' || (plain(p.t) && sizeOf(p.t) !== sizeOf(wanted)))) {
+    if (sizeOf(wanted) > sizeOf(p.t)) return fail(`A pointer to ${sizeOf(wanted)} bytes points at a variable that has only ${sizeOf(p.t)}`)
+    return view(p, 0, wanted, fail)
+  }
   return p
 }
 
@@ -222,6 +284,8 @@ export function addressOf(p: unknown): number {
   // an interface variable holds the function block itself
   if (p && typeof p === 'object' && !(p instanceof Ref)) return home(p)
   if (!(p instanceof Ref)) return 0
+  const w = viewOf(p)
+  if (w) return addressOf(w.base) + w.offset
   const x = p.o[p.k]
   // a structure, an array or a function block is one thing wherever a pointer to it was taken
   if (x && typeof x === 'object' && !(x instanceof Ref)) return home(x)

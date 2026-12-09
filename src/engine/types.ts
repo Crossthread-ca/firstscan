@@ -47,6 +47,9 @@ export type Setter = (fr: Frame, v: any) => void
 export type StmtFn = (fr: Frame) => number
 
 /** A storage location: what a POINTER, a REFERENCE or a VAR_IN_OUT holds. */
+/** Marks what a pointer into the middle of a variable holds on to: the variable and how many bytes in. */
+export const VIEW = Symbol('view')
+
 export class Ref {
   constructor(public o: any, public k: string | number, public t?: Type) {}
   get v() { return this.o[this.k] }
@@ -55,6 +58,9 @@ export class Ref {
   same(b: Ref | null): boolean {
     if (!b) return false
     if (b.o === this.o && b.k === this.k) return true
+    // a pointer some bytes into a variable (see bytes.ts): the same variable and the same byte
+    const mine = this.o[VIEW] as { base: Ref; offset: number } | undefined, theirs = b.o[VIEW] as { base: Ref; offset: number } | undefined
+    if (mine || theirs) return (mine?.offset ?? 0) === (theirs?.offset ?? 0) && (mine?.base ?? this).same(theirs?.base ?? b)
     const x = this.o[this.k]
     return !!x && typeof x === 'object' && !(x instanceof Ref) && x === b.o[b.k]
   }

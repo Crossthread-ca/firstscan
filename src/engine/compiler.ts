@@ -812,7 +812,26 @@ export class Compiler {
     const m = pou.fbInit!
     const loc: Obj = { binitretains: true, bincopycode: false }
     if (bind) bind(fr, loc)
+    // a block that extends another: the FB_init of the base runs first, with the same values in the same places
+    const chain = this.initChain(pou)
+    for (const base of chain) {
+      if (base === m) break
+      const l: Obj = {}
+      base.inputs.forEach((p, i) => { const mine = m.inputs[i]; if (mine && mine.key in loc) l[p.key] = loc[mine.key] })
+      this.invoke(base, o, l)
+    }
     this.invoke(m, o, loc)
+  }
+  private initChains = new Map<PouInfo, Callable[]>()
+  /** Every FB_init from the first base function block that has one down to this block's own. */
+  private initChain(pou: PouInfo): Callable[] {
+    let c = this.initChains.get(pou)
+    if (!c) {
+      c = []
+      for (let p: PouInfo | undefined = pou, n = 0; p && n < 64; p = p.base, n++) { const own = p.ownMethods.find(x => x.name === 'fb_init'); if (own) c.unshift(own) }
+      this.initChains.set(pou, c)
+    }
+    return c
   }
 
   /** Builds the function that produces a variable's start value. */

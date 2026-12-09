@@ -66,8 +66,9 @@ FirstScan Gateway 0.2.0
 
 What it does today:
 
-- **Devices.** A device is a PLC. This version runs simulated ones: a Structured Text project executed
-  by the FirstScan engine, in real time. `firstscan gateway --project ./MyPlcProject` runs your own code.
+- **Devices.** A device is a PLC. It can be a simulated one (a Structured Text project executed by the
+  FirstScan engine in real time: `firstscan gateway --project ./MyPlcProject`) or a Beckhoff controller
+  read over ADS (see below).
 - **Tags.** Every variable of the PLC is a tag with a type, a unit, a quality and a time stamp. Search
   them, write to them, pin them to the overview.
 - **Trends.** Chosen tags are recorded on change and drawn over the last minutes or hours.
@@ -83,10 +84,43 @@ Safe by default: the gateway listens on this computer only until you start it wi
 nothing can be changed without signing in, and the first administrator password is generated and shown
 once. `firstscan gateway --help` lists the options.
 
-What it does not do yet, said plainly: it does not read real controllers (the Beckhoff ADS protocol is
-the next step), screens cannot be built by hand, history lives in memory with a snapshot on disk rather
-than in a database, and there is no redundancy. It is a preview to try and to build on, not something to
-run a plant with.
+What it does not do yet, said plainly: screens cannot be built by hand, history lives in memory with a
+snapshot on disk rather than in a database, and there is no redundancy. It is a preview to try and to
+build on, not something to run a plant with.
+
+### ADS, in both directions
+
+ADS is the protocol Beckhoff controllers speak. FirstScan has it on both sides.
+
+**Reading a controller.** The gateway browses the controller's symbol and data-type tables, turns every
+plain value into a tag (members of structs and function blocks included) and reads them all in bulk four
+times a second. Writing a tag writes the variable.
+
+```sh
+firstscan gateway --ads 192.168.1.20 --ads-net-id 192.168.1.20.1.1
+```
+
+The controller must have an ADS route for the computer the gateway runs on, as for any ADS client. By
+default the gateway introduces itself with this computer's address followed by `.1.1`; set another AMS
+Net ID with `--ads-local-net-id`.
+
+**Being a controller.** With `--serve-ads` the simulated PLC answers on ADS like a TwinCAT runtime on
+port 851: symbol upload, reads and writes by name, by handle and by address, bulk reads, notifications,
+run and stop. An HMI, a Python script with pyads, a data logger or another SCADA system can be developed
+against it with no hardware on the desk.
+
+```sh
+firstscan gateway --serve-ads            # the demo plant, also on ADS port 48898
+firstscan gateway --project ./MyPlcProject --serve-ads 48899
+```
+
+ADS has no sign-in of its own, so the ADS server listens on this computer only unless you start the
+gateway with `--host 0.0.0.0`. Do that on a network you trust.
+
+How far this is tested: the server passes a test suite driven by [ads-client](https://github.com/jisotalo/ads-client),
+an independent open-source client in everyday use with real controllers, and the gateway's own client is
+tested against that server. Neither has been run against a physical TwinCAT controller yet. If you try
+it on one, please open an issue with what you see.
 
 ## Set-up
 
@@ -150,7 +184,7 @@ replacement for testing on the real controller before a machine moves.
 | --- | --- |
 | `src/engine/` | Lexer, parser, type checker and compiler (to JavaScript closures), the runtime, the built-in libraries (written in Structured Text, see `prelude.ts`), the TwinCAT file reader and writer. No browser needed. |
 | `src/cli/` | The `firstscan` command. |
-| `src/gateway/` | The gateway: `core.ts` (devices, tags, history, alarms, roles; runs in Node and in the browser), `server.ts` (sign-in, live updates, storage), `ui/` (the web interface). |
+| `src/gateway/` | The gateway: `core.ts` (devices, tags, history, alarms, roles; runs in Node and in the browser), `server.ts` (sign-in, live updates, storage), `ads/` (the ADS protocol: client, server, and the memory image of a simulated PLC), `ui/` (the web interface). |
 | `src/scenes/` | The virtual machines: a model with the physics, testable without a browser, and an SVG view. |
 | `src/ui/` | Editor (CodeMirror 6), watch list, scope, import, export, sharing. |
 | `src/examples.ts` | The example projects. Each one that has a machine must solve it in the tests. |
@@ -161,8 +195,8 @@ replacement for testing on the real controller before a machine moves.
 - More of the Beckhoff libraries: Tc2_System, Tc2_Utilities, Tc2_Math
 - Simulated motion: Tc2_MC2 function blocks driving virtual axes
 - `ARRAY[*]` and the array asserts of TcUnit
-- ADS, the Beckhoff protocol, in both directions: the gateway reads real controllers, and the simulated
-  PLC answers HMIs, scripts and data loggers as if it were real
+- ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
+  instead of polling
 - Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy
 - An editor extension with error checking as you type
 - More machines, and a way to describe your own

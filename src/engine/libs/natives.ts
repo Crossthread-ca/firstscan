@@ -82,6 +82,33 @@ const DCTIME_2000 = 946684800000          // ms from 1970-01-01 to 2000-01-01
 const utcMs = (c: Compiler) => c.R.epochMs + c.R.timeMs
 const localMs = (c: Compiler) => utcMs(c) + c.R.tzMin * 60000
 
+/** The moment a time zone rule names in a year: the n-th (5 = last) such day of the week in a month, at an hour. As ms of the wall clock. */
+function ruleMs(year: number, month: number, dow: number, week: number, hour: number, minute: number): number {
+  const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
+  const inMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  let day = 1 + ((dow - firstDow + 7) % 7) + (Math.min(Math.max(week, 1), 5) - 1) * 7
+  while (day > inMonth) day -= 7
+  return Date.UTC(year, month - 1, day, hour, minute)
+}
+
+/**
+ * Which part of the year a moment is in, by the two changeover rules of a time zone:
+ * 0 no rules, 1 standard time, 2 daylight saving time, 3 the hour that the clock shows twice.
+ * `local` says whether `ms` is the wall clock or UTC; `bias`, `stdBias` and `dayBias` are in minutes (UTC = local + bias).
+ */
+function tzPart(ms: number, local: boolean, bias: number, stdBias: number, dayBias: number, std: number[], day: number[]): number {
+  if (!std[0] || !day[0]) return 0
+  const year = new Date(ms).getUTCFullYear()
+  const shift = (stdBias - dayBias) * 60000                    // how far the clock moves: usually an hour
+  // the clock goes forward when standard time reaches the daylight rule, and back when daylight time reaches the standard rule
+  let toDay = ruleMs(year, day[0], day[1], day[2], day[3], day[4]), toStd = ruleMs(year, std[0], std[1], std[2], std[3], std[4])
+  if (!local) { toDay += (bias + stdBias) * 60000; toStd += (bias + dayBias) * 60000 }
+  const north = day[0] < std[0]
+  const inDay = north ? ms >= toDay && ms < toStd : ms >= toDay || ms < toStd
+  if (local && ms >= toStd - shift && ms < toStd) return 3
+  return inDay ? 2 : 1
+}
+
 function datePart(ms: number, part: number): number {
   const d = new Date(Number.isFinite(ms) ? ms : 0)
   switch (part) {
@@ -269,6 +296,26 @@ export const NATIVES: Record<string, NativeDef> = {
   f_getsystemtime: fn('F_GetSystemTime', [], '', T.ULINT, (_fr, c) => (utcMs(c) + FILETIME_1970) * 10000),
   filetime64_to_dt: fn('FILETIME64_TO_DT', ['filetime'], 'n', T.DT, (_fr, _c, ft: number) => Math.max(0, Math.floor(ft / 1e7 - FILETIME_1970 / 1000))),
   dt_to_filetime64: fn('DT_TO_FILETIME64', ['dtin'], 't', T.ULINT, (_fr, _c, dt: number) => (dt * 1000 + FILETIME_1970) * 10000),
+  // the time zone rules of an ST_TimeZoneInformation, given piece by piece
+  __fs_tzpart: fn('__FS_TZPART', ['ms', 'local', 'bias', 'stdBias', 'dayBias', 'sm', 'sd', 'sw', 'sh', 'smi', 'dm', 'dd', 'dw', 'dh', 'dmi'], 'nbiiiiiiiiiiiii', T.DINT,
+    (_fr, _c, ms: number, local: boolean, bias: number, sb: number, db: number, sm: number, sd: number, sw: number, sh: number, smi: number, dm: number, dd: number, dw: number, dh: number, dmi: number) =>
+      tzPart(ms, local, bias, sb, db, [sm, sd, sw, sh, smi], [dm, dd, dw, dh, dmi])),
+  // set the simulated PLC's clock (local time, ms since 1970) and its distance from UTC (minutes)
+  __fs_setclock: fn('__FS_SETCLOCK', ['localMs'], 'n', T.BOOL, (_fr, c, ms: number) => { c.R.epochMs = ms - c.R.tzMin * 60000 - c.R.timeMs; return true }),
+  __fs_settz: fn('__FS_SETTZ', ['minutes'], 'i', T.BOOL, (_fr, c, min: number) => { c.R.tzMin = min; return true }),
+  // a WSTRING into a STRING through pointers; a character a STRING cannot hold becomes '?'
+  wstring_to_string2: fn('WSTRING_TO_STRING2', ['pdststring', 'psrcwstring', 'ndstsize'], 'ppi', T.BOOL, (_fr, _c, dst: any, src: any, size: number) => {
+    if (!(dst instanceof Ref) || !(src instanceof Ref) || typeof src.v !== 'string' || typeof dst.v !== 'string' || size < 1) return false
+    const text = [...(src.v as string)].map(ch => (ch.charCodeAt(0) < 256 ? ch : '?')).join('')
+    dst.v = text.slice(0, size - 1)
+    return text.length < size
+  }),
+  string_to_wstring2: fn('STRING_TO_WSTRING2', ['pdstwstring', 'psrcstring', 'ndstsize'], 'ppi', T.BOOL, (_fr, _c, dst: any, src: any, size: number) => {
+    if (!(dst instanceof Ref) || !(src instanceof Ref) || typeof src.v !== 'string' || typeof dst.v !== 'string' || size < 2) return false
+    const text = src.v as string, room = Math.floor(size / 2) - 1
+    dst.v = text.slice(0, room)
+    return text.length <= room
+  }),
   f_getactualdctime64: fn('F_GetActualDcTime64', [], '', T.ULINT, (_fr, c) => Math.max(0, (utcMs(c) - DCTIME_2000) * 1e6)),
   f_getcurdctasktime64: fn('F_GetCurDcTaskTime64', [], '', T.ULINT, (_fr, c) => Math.max(0, (utcMs(c) - DCTIME_2000) * 1e6)),
 

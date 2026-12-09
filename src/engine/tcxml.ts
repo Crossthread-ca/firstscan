@@ -186,6 +186,31 @@ export function importTcFile(xml: string, fileName = ''): ImportedUnit | { error
   return { error: `${fileName || 'This file'} holds a TwinCAT object FirstScan does not read (${root.children[0]?.tag ?? 'empty'}).` }
 }
 
+export interface PlcprojInfo {
+  /** The names the project goes by when another project refers to it as a library. */
+  names: string[]
+  /** The name its own code may write before its names: TcoCore in TcoCore.TcoTask. */
+  namespace: string
+  /** The libraries it refers to. */
+  refs: { name: string; namespace: string }[]
+}
+
+/** What a .plcproj says about the project as a library, and which libraries it refers to. */
+export function plcprojInfo(xml: string): PlcprojInfo {
+  const one = (tag: string) => { const m = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml); return m ? decodeEntities(m[1]).trim() : '' }
+  const title = one('Title'), name = one('Name'), dflt = one('DefaultNamespace'), placeholder = one('Placeholder')
+  const refs: PlcprojInfo['refs'] = []
+  const re = /<(PlaceholderReference|LibraryReference)\s+Include="([^"]+)"\s*(?:\/>|>([\s\S]*?)<\/\1>)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(xml))) {
+    // "TcoCore" or "Tc2_EtherCAT,newest,Beckhoff Automation GmbH"
+    const lib = decodeEntities(m[2]).split(',')[0].trim()
+    const ns = /<Namespace>([^<]*)<\/Namespace>/.exec(m[3] ?? '')
+    if (lib && !refs.some(r => r.name.toLowerCase() === lib.toLowerCase())) refs.push({ name: lib, namespace: (ns ? decodeEntities(ns[1]).trim() : '') || lib })
+  }
+  return { names: [...new Set([title, name, placeholder, dflt].filter(Boolean))], namespace: dflt || title || name, refs }
+}
+
 /** The PLC object files a .plcproj lists, in project order, without those excluded from the build. */
 export function plcprojFiles(xml: string): string[] {
   const out: string[] = []

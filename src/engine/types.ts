@@ -470,3 +470,19 @@ export function copyInto(dst: any, src: any) {
     else dst[k] = x
   }
 }
+
+/** What __SYSTEM.TYPE_CLASS calls a type: the number an ANY input carries. */
+export function typeClass(t: Type): number {
+  switch (t.k) {
+    case 'bool': return 0
+    case 'int': return ({ BYTE: 2, WORD: 3, DWORD: 4, LWORD: 5, SINT: 6, INT: 7, DINT: 8, LINT: 9, USINT: 10, UINT: 11, UDINT: 12, ULINT: 13 } as Record<string, number>)[t.name] ?? 8
+    case 'real': return t.bits === 32 ? 14 : 15
+    case 'string': return t.wide ? 17 : 16
+    case 'time': return ({ TIME: 18, DATE: 19, DT: 20, TOD: 21, LTIME: 37 } as Record<string, number>)[t.name]
+    case 'pointer': return 22
+    case 'ref': return 23
+    case 'enum': return 25
+    case 'array': return 26
+    default: return 28        // a structure, a function block, an interface
+  }
+}

@@ -304,6 +304,31 @@ VAR_GLOBAL
     _TaskInfo : ARRAY[1..1] OF PlcTaskSystemInfo;
 END_VAR
 
+// __SYSTEM: what the compiler itself brings along
+{attribute 'qualified_only'}
+TYPE TYPE_CLASS : (TYPE_BOOL := 0, TYPE_BIT, TYPE_BYTE, TYPE_WORD, TYPE_DWORD, TYPE_LWORD, TYPE_SINT, TYPE_INT, TYPE_DINT, TYPE_LINT,
+    TYPE_USINT, TYPE_UINT, TYPE_UDINT, TYPE_ULINT, TYPE_REAL, TYPE_LREAL, TYPE_STRING, TYPE_WSTRING, TYPE_TIME, TYPE_DATE,
+    TYPE_DATEANDTIME, TYPE_TIMEOFDAY, TYPE_POINTER, TYPE_REFERENCE, TYPE_SUBRANGE, TYPE_ENUM, TYPE_ARRAY, TYPE_PARAMS, TYPE_USERDEF, TYPE_NONE,
+    TYPE_ANY, TYPE_ANYBIT, TYPE_ANYDATE, TYPE_ANYINT, TYPE_ANYNUM, TYPE_ANYREAL, TYPE_LAZY, TYPE_LTIME, TYPE_BITCONST,
+    TYPE_INTERFACE) DWORD;     // TwinCAT has this last one too; its number (39 here) is not in the documentation
+END_TYPE
+
+// IBaseLibrary.TypeClass is the same list
+TYPE TypeClass : TYPE_CLASS; END_TYPE
+
+// What an input of type ANY holds: where the variable is, what it is and how many bytes it has.
+TYPE ANY :
+STRUCT
+    pValue : POINTER TO BYTE;
+    TypeClass : TYPE_CLASS;
+    diSize : DINT;
+END_STRUCT
+END_TYPE
+
+// Every interface can be asked for another one with __QUERYINTERFACE.
+INTERFACE IQueryInterface
+END_INTERFACE
+
 VAR_GLOBAL CONSTANT
     ADSLOG_MSGTYPE_HINT : DWORD := 16#01;
     ADSLOG_MSGTYPE_WARN : DWORD := 16#02;

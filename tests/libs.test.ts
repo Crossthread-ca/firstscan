@@ -1320,3 +1320,97 @@ describe('bytes in the utilities', () => {
     expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.c'), v(plc, 'MAIN.src')]).toEqual(['pump-B1X', 0x42, 'a long'])
   })
 })
+
+describe('time zones, setting the clock and distributed clock time', () => {
+  const WEST_EUROPE = `(bias := -60, standardName := 'W. Europe Standard Time', standardDate := (wYear := 0, wMonth := 10, wDayOfWeek := 0, wDay := 5, wHour := 3),
+        standardBias := 0, daylightName := 'W. Europe Daylight Time', daylightDate := (wYear := 0, wMonth := 3, wDayOfWeek := 0, wDay := 5, wHour := 2), daylightBias := -60)`
+
+  it('turns local time into UTC and back by the rules of a time zone', () => {
+    const plc = good(prog(`tz : ST_TimeZoneInformation := ${WEST_EUROPE};
+      toUtc : FB_TzSpecificLocalTimeToSystemTime; toLocal : FB_SystemTimeToTzSpecificLocalTime;
+      winter, summer, back1, back2 : STRING; idWinter, idSummer : E_TimeZoneID;`, `
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-12-09-14:30:00.000'), tzInfo := tz); winter := SYSTEMTIME_TO_STRING(toUtc.out); idWinter := toUtc.eTzID;
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-07-01-14:30:00.000'), tzInfo := tz); summer := SYSTEMTIME_TO_STRING(toUtc.out); idSummer := toUtc.eTzID;
+      toLocal(in := STRING_TO_SYSTEMTIME('2026-12-09-13:30:00.000'), tzInfo := tz); back1 := SYSTEMTIME_TO_STRING(toLocal.out);
+      toLocal(in := STRING_TO_SYSTEMTIME('2026-07-01-12:30:00.000'), tzInfo := tz); back2 := SYSTEMTIME_TO_STRING(toLocal.out);`))
+    expect([v(plc, 'MAIN.winter'), v(plc, 'MAIN.idWinter'), v(plc, 'MAIN.summer'), v(plc, 'MAIN.idSummer')]).toEqual(['2026-12-09-13:30:00.000', 1, '2026-07-01-12:30:00.000', 2])
+    expect([v(plc, 'MAIN.back1'), v(plc, 'MAIN.back2')]).toEqual(['2026-12-09-14:30:00.000', '2026-07-01-14:30:00.000'])
+  })
+
+  it('handles the days the clock changes: 29 March and 25 October 2026', () => {
+    const plc = good(prog(`tz : ST_TimeZoneInformation := ${WEST_EUROPE};
+      toUtc : FB_TzSpecificLocalTimeToSystemTime; toLocal : FB_SystemTimeToTzSpecificLocalTime;
+      before, after, a, b, l1, l2, l3 : STRING; aB, bB, l2B, l3B : BOOL;`, `
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-03-29-01:59:00.000'), tzInfo := tz); before := SYSTEMTIME_TO_STRING(toUtc.out);
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-03-29-03:01:00.000'), tzInfo := tz); after := SYSTEMTIME_TO_STRING(toUtc.out);
+      // 02:30 comes twice on 25 October: first in summer time, then, after the clock went back, in winter time
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-10-25-02:30:00.000'), tzInfo := tz); a := SYSTEMTIME_TO_STRING(toUtc.out); aB := toUtc.bB;
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-10-25-02:59:00.000'), tzInfo := tz);
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-10-25-02:00:00.000'), tzInfo := tz);
+      toUtc(in := STRING_TO_SYSTEMTIME('2026-10-25-02:30:00.000'), tzInfo := tz); b := SYSTEMTIME_TO_STRING(toUtc.out); bB := toUtc.bB;
+      toLocal(in := STRING_TO_SYSTEMTIME('2026-03-29-01:00:00.000'), tzInfo := tz); l1 := SYSTEMTIME_TO_STRING(toLocal.out);
+      toLocal(in := STRING_TO_SYSTEMTIME('2026-10-25-00:30:00.000'), tzInfo := tz); l2 := SYSTEMTIME_TO_STRING(toLocal.out); l2B := toLocal.bB;
+      toLocal(in := STRING_TO_SYSTEMTIME('2026-10-25-01:30:00.000'), tzInfo := tz); l3 := SYSTEMTIME_TO_STRING(toLocal.out); l3B := toLocal.bB;`))
+    expect([v(plc, 'MAIN.before'), v(plc, 'MAIN.after')]).toEqual(['2026-03-29-00:59:00.000', '2026-03-29-01:01:00.000'])
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.aB'), v(plc, 'MAIN.b'), v(plc, 'MAIN.bB')]).toEqual(['2026-10-25-00:30:00.000', false, '2026-10-25-01:30:00.000', true])
+    expect([v(plc, 'MAIN.l1'), v(plc, 'MAIN.l2'), v(plc, 'MAIN.l2B'), v(plc, 'MAIN.l3'), v(plc, 'MAIN.l3B')]).toEqual(['2026-03-29-03:00:00.000', '2026-10-25-02:30:00.000', false, '2026-10-25-02:30:00.000', true])
+  })
+
+  it('reads and sets the time zone and the clock of the simulated PLC', () => {
+    const plc = start(prog(`get : FB_GetTimeZoneInformation; set : FB_SetTimeZoneInformation; clock : NT_SetLocalTime; local : FB_LocalSystemTime; id : FB_GetLocalAmsNetId;
+      n : INT; bias0, bias1 : DINT; t0, t1, t2 : STRING; newTz : ST_TimeZoneInformation; netId : T_AmsNetId; b3 : BYTE; bad : NT_SetLocalTime; badId : UDINT;`, `
+      n := n + 1;
+      local(bEnable := TRUE);
+      get(bExecute := n = 1 OR n = 8);
+      id(bExecute := TRUE); netId := id.AddrString; b3 := id.AddrBytes[3];
+      IF n = 3 THEN bias0 := get.tzInfo.bias; t0 := SYSTEMTIME_TO_STRING(local.systemTime); END_IF
+      newTz.bias := 420;
+      set(tzInfo := newTz, bExecute := n >= 4);
+      IF n = 7 THEN t1 := SYSTEMTIME_TO_STRING(local.systemTime); END_IF
+      IF n = 10 THEN bias1 := get.tzInfo.bias; END_IF
+      clock(TIMESTR := STRING_TO_SYSTEMTIME('2030-01-02-03:04:05.000'), START := n >= 11);
+      IF n = 14 THEN t2 := SYSTEMTIME_TO_STRING(local.systemTime); END_IF
+      bad(START := n >= 2); IF NOT bad.BUSY THEN badId := bad.ERRID; END_IF`))
+    for (let i = 0; i < 14; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    // the test PLC starts at 14:30:05.250 UTC, one hour ahead of UTC; scan 3 is 20 ms later
+    expect([v(plc, 'MAIN.bias0'), v(plc, 'MAIN.t0')]).toEqual([-60, '2026-12-09-15:30:05.270'])
+    expect([v(plc, 'MAIN.t1'), v(plc, 'MAIN.bias1')]).toEqual(['2026-12-09-07:30:05.310', 420])
+    // the new clock was set in scan 12; scan 14 is 20 ms on
+    expect(v(plc, 'MAIN.t2')).toBe('2030-01-02-03:04:05.020')
+    expect([v(plc, 'MAIN.netId'), v(plc, 'MAIN.b3'), v(plc, 'MAIN.badId')]).toEqual(['127.0.0.1.1.1', 1, 0x705])
+  })
+
+  it('converts between a time structure and distributed clock time', () => {
+    const plc = good(prog(`syst : TIMESTRUCT := (wYear := 2009, wMonth := 9, wDay := 16, wHour := 12, wMinute := 22, wSecond := 44, wMilliseconds := 123);
+      dc, zero, old, now : T_DCTIME64; back, text : STRING; ok : BOOL; w : WSTRING := "pumpe"; s : STRING(3); s2 : STRING; cut, fits : BOOL;`, `
+      dc := SYSTEMTIME_TO_DCTIME64(syst, 0, 0);
+      back := SYSTEMTIME_TO_STRING(DCTIME64_TO_SYSTEMTIME(dc));
+      zero := SYSTEMTIME_TO_DCTIME64(STRING_TO_SYSTEMTIME('2000-01-01-00:00:00.000'), 0, 0);
+      old := SYSTEMTIME_TO_DCTIME64(STRING_TO_SYSTEMTIME('1999-12-31-23:59:59.000'), 0, 0);
+      now := F_GetCurDcTickTime64();
+      text := SYSTEMTIME_TO_STRING(DCTIME64_TO_SYSTEMTIME(now));
+      // half a millisecond later: right to well under a microsecond, which is all a number this large keeps
+      zero := zero + 0; ok := SYSTEMTIME_TO_DCTIME64(syst, 500, 0) - dc > 499900 AND SYSTEMTIME_TO_DCTIME64(syst, 500, 0) - dc < 500100;
+      cut := WSTRING_TO_STRING2(ADR(s), ADR(w), SIZEOF(s)); fits := WSTRING_TO_STRING2(ADR(s2), ADR(w), SIZEOF(s2));`))
+    // 3546 days and 12:22:44.123 after 1 January 2000
+    expect(v(plc, 'MAIN.dc')).toBe((3546 * 86400 + 12 * 3600 + 22 * 60 + 44) * 1e9 + 123e6)
+    expect([v(plc, 'MAIN.back'), v(plc, 'MAIN.zero'), v(plc, 'MAIN.old'), v(plc, 'MAIN.ok')]).toEqual(['2009-09-16-12:22:44.123', 0, 0, true])
+    expect(v(plc, 'MAIN.text')).toBe('2026-12-09-14:30:05.250')
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.cut'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.fits')]).toEqual(['pum', false, 'pumpe', true])
+  })
+
+  it('names the variable a pointer points at', () => {
+    const plc = good('TYPE ST_Axis : STRUCT fPos : LREAL; aLimits : ARRAY[1..2] OF INT; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Cell\nVAR stAxis : ARRAY[0..2] OF ST_Axis; bReady : BOOL; END_VAR\nEND_FUNCTION_BLOCK\n'
+      + prog(`json : FB_JsonReadWriteDataType; cell : FB_Cell; n : INT; a, b, c, d, e, none : STRING(255); buf : STRING(40); small : STRING(5); size, zero : UDINT; local : INT;`, `
+      a := json.GetSymbolNameByAddress(SIZEOF(n), ADR(n));
+      b := json.GetSymbolNameByAddress(nData := SIZEOF(cell), pData := ADR(cell));
+      c := json.GetSymbolNameByAddress(SIZEOF(cell.stAxis[2]), ADR(cell.stAxis[2]));
+      d := json.GetSymbolNameByAddress(8, ADR(cell.stAxis[1].fPos));
+      e := json.GetSymbolNameByAddress(2, ADR(cell.stAxis[0].aLimits[2]));
+      size := json.CopySymbolNameByAddress(1, ADR(cell.bReady), buf, SIZEOF(buf));
+      zero := json.CopySymbolNameByAddress(1, ADR(cell.bReady), small, SIZEOF(small));`) + '\nVAR_GLOBAL\n  gLevel : REAL;\nEND_VAR')
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.e')]).toEqual(['MAIN.n', 'MAIN.cell', 'MAIN.cell.stAxis[2]', 'MAIN.cell.stAxis[1].fPos', 'MAIN.cell.stAxis[0].aLimits[2]'])
+    expect([v(plc, 'MAIN.buf'), v(plc, 'MAIN.size'), v(plc, 'MAIN.small'), v(plc, 'MAIN.zero')]).toEqual(['MAIN.cell.bReady', 17, '', 0])
+  })
+})

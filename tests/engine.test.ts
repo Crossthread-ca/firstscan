@@ -1037,3 +1037,207 @@ describe('what the samples of Beckhoff do', () => {
     expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.hr'), v(plc, 'MAIN.ok')]).toEqual(['', 0, true])
   })
 })
+
+describe('library projects the project refers to', () => {
+  const lib = (library: string, name: string, text: string) => ({ name: name + '.st', text, library })
+  const CORE = [
+    lib('Core', 'FB_Counter', `FUNCTION_BLOCK FB_Counter\nVAR_INPUT bUp : BOOL; END_VAR\nVAR_OUTPUT n : INT; END_VAR\nVAR last : BOOL; END_VAR\nIF bUp AND NOT last THEN n := n + Step(); END_IF\nlast := bUp;\nEND_FUNCTION_BLOCK`),
+    lib('Core', 'Step', `FUNCTION Step : INT\nStep := GVL.nStep;\nEND_FUNCTION`),
+    lib('Core', 'GVL', `VAR_GLOBAL\n  nStep : INT := 2;\n  nCoreOnly : INT := 7;\nEND_VAR`),
+    lib('Core', 'E_Mode', `TYPE E_Mode : (Idle, Busy, Done); END_TYPE`),
+    lib('Core', 'I_Named', `INTERFACE I_Named\nMETHOD Name : STRING\nEND_METHOD\nEND_INTERFACE`),
+    lib('Core', 'ST_Point', `TYPE ST_Point : STRUCT x, y : REAL; END_STRUCT END_TYPE`),
+    lib('Core', 'MAIN', `PROGRAM MAIN\nVAR n : INT; END_VAR\nn := n + 1000;\nEND_PROGRAM`),
+  ]
+  const compile = (text: string, extra: any[] = [], opts: any = {}) => new Plc([{ name: 'MAIN.st', text }, ...extra], opts)
+
+  it('uses what a library declares, with or without the name of the library', () => {
+    const plc = compile(`FUNCTION_BLOCK FB_Mine EXTENDS Core.FB_Counter IMPLEMENTS Core.I_Named\nSUPER^();\nMETHOD Name : STRING\nName := 'mine';\nEND_METHOD\nEND_FUNCTION_BLOCK\n` + prog(`
+      a : FB_Counter; b : Core.FB_Counter; c : FB_Mine; p : Core.ST_Point; q : ST_Point; mode : E_Mode; m2 : Core.E_Mode; tick : BOOL; step, viaList : INT; who : I_Named; name : STRING;`, `
+      tick := NOT tick;
+      a(bUp := tick); b(bUp := tick); c(bUp := tick);
+      p.x := 1.5; q := p;
+      mode := Busy; m2 := Core.E_Mode.Done;
+      step := Core.Step(); viaList := Core.GVL.nStep + nCoreOnly;
+      who := c; name := who.Name();`), CORE)
+    expect(errors(plc)).toEqual([])
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.a.n'), v(plc, 'MAIN.b.n'), v(plc, 'MAIN.c.n'), v(plc, 'MAIN.q.x'), v(plc, 'MAIN.mode'), v(plc, 'MAIN.m2')]).toEqual([4, 4, 4, 1.5, 1, 2])
+    expect([v(plc, 'MAIN.step'), v(plc, 'MAIN.viaList'), v(plc, 'MAIN.name')]).toEqual([2, 9, 'mine'])
+    // the library's own MAIN does not run, and its list is shown under the library's name
+    expect(plc.entry.map(p => p.raw)).toEqual(['MAIN'])
+    expect(plc.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.GVL'])
+    expect(v(plc, 'Core.GVL.nStep')).toBe(2)
+  })
+
+  it('lets the project and a library use the same name, each seeing its own', () => {
+    const plc = compile(`FUNCTION Step : INT\nStep := 10;\nEND_FUNCTION\nTYPE ST_Point : STRUCT a, b, c : INT; END_STRUCT END_TYPE\n` + prog(`
+      a : FB_Counter; mine : ST_Point; theirs : Core.ST_Point; s1, s2 : INT; tick : BOOL; nStep : INT := 50;`, `
+      tick := NOT tick; a(bUp := tick);
+      s1 := Step(); s2 := Core.Step();
+      mine.c := 3; theirs.y := 2.5;`), [...CORE, { name: 'GVL.st', text: 'VAR_GLOBAL\n  nStep : INT := 99;\n  nMine : INT := 1;\nEND_VAR' }])
+    expect(errors(plc)).toEqual([])
+    for (let i = 0; i < 2; i++) plc.scan()
+    // the library's block still counts in the library's steps of 2, not the project's 10 or 99
+    expect([v(plc, 'MAIN.a.n'), v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.mine.c'), v(plc, 'MAIN.theirs.y')]).toEqual([2, 10, 2, 3, 2.5])
+    expect([v(plc, 'GVL.nStep'), v(plc, 'Core.GVL.nStep')]).toEqual([99, 2])
+  })
+
+  it('keeps two libraries apart and searches them in the order given', () => {
+    const other = [
+      lib('Other', 'Step', `FUNCTION Step : INT\nStep := 5;\nEND_FUNCTION`),
+      lib('Other', 'FB_Twice', `FUNCTION_BLOCK FB_Twice\nVAR_OUTPUT n : INT; END_VAR\nn := Step() * 2 + Core.Step();\nEND_FUNCTION_BLOCK`),
+      lib('Other', 'MAIN', `PROGRAM MAIN\nEND_PROGRAM`),
+    ]
+    const plc = compile(prog('t : FB_Twice; first, second : INT;', 't(); first := Step(); second := Other.Step();'), [...CORE, ...other])
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect([v(plc, 'MAIN.t.n'), v(plc, 'MAIN.first'), v(plc, 'MAIN.second')]).toEqual([12, 2, 5])
+  })
+
+  it('says so when a library has no such thing, and accepts the library name of the project itself', () => {
+    expect(errors(compile(prog('x : INT;', 'x := Core.Nothing();'), CORE))[0]).toBe('The library Core has nothing called "Nothing"')
+    expect(errors(compile(prog('x : Core.FB_Nothing;', ''), CORE))[0]).toBe('Unknown type "FB_Nothing".')
+    const plc = compile(`FUNCTION Twice : INT\nVAR_INPUT n : INT; END_VAR\nTwice := n * 2;\nEND_FUNCTION\n` + prog('x : INT;', 'x := MyLib.Twice(4);'), [], { namespace: 'MyLib' })
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect(v(plc, 'MAIN.x')).toBe(8)
+  })
+
+  it('keeps the values of a library through an online change', () => {
+    const a = compile(prog('c : FB_Counter; tick : BOOL;', 'tick := NOT tick; c(bUp := tick);'), CORE)
+    for (let i = 0; i < 6; i++) a.scan()
+    const b = compile(prog('c : FB_Counter; tick : BOOL; extra : INT;', 'tick := NOT tick; c(bUp := tick); extra := c.n;'), CORE)
+    b.adopt(a)
+    b.scan(); b.scan()
+    expect([v(b, 'MAIN.c.n'), v(b, 'MAIN.extra')]).toEqual([8, 8])
+  })
+})
+
+describe('ANY, type classes and pointers as numbers', () => {
+  it('reads a constant of a function block through the name of the block', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Base\nVAR CONSTANT\n  MAX_LEN : INT := 12;\n  HALF : INT := MAX_LEN / 2;\nEND_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Env EXTENDS FB_Base\nVAR CONSTANT\n  NAME : STRING := 'env';\nEND_VAR\nEND_FUNCTION_BLOCK\n`
+      + prog('text : STRING(FB_Base.MAX_LEN); a : ARRAY[0..FB_Env.HALF] OF INT; n, room : INT; s : STRING;', "n := FB_Env.MAX_LEN + FB_Base.HALF; room := SIZEOF(text) + SIZEOF(a); s := FB_Env.NAME;"))
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.room'), v(plc, 'MAIN.s')]).toEqual([18, 13 + 14, 'env'])
+    expect(errors(run(`FUNCTION_BLOCK FB_Base\nVAR n : INT; END_VAR\nEND_FUNCTION_BLOCK\n` + prog('x : INT;', 'x := FB_Base.n;')))[0]).toMatch(/FB_Base is a type/)
+  })
+
+  it('gives an input of type ANY the place, the type class and the size of what it is called with', () => {
+    const plc = good(`FUNCTION Describe : STRING
+VAR_INPUT Data : ANY; END_VAR
+VAR r : REAL; l : LREAL; d : DINT; s : STRING; END_VAR
+IF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_REAL THEN
+  MEMCPY(ADR(r), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('real ', REAL_TO_STRING(r));
+ELSIF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_LREAL THEN
+  MEMCPY(ADR(l), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('lreal ', LREAL_TO_STRING(l));
+ELSIF Data.TypeClass = IBaseLibrary.TypeClass.TYPE_DINT THEN
+  MEMCPY(ADR(d), Data.pValue, 4); Describe := CONCAT('dint ', DINT_TO_STRING(d));
+ELSIF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_STRING THEN
+  MEMCPY(ADR(s), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('string ', s);
+ELSE
+  Describe := CONCAT('class ', DWORD_TO_STRING(Data.TypeClass));
+END_IF
+END_FUNCTION
+FUNCTION_BLOCK FB_Keep
+VAR_INPUT Data : ANY; END_VAR
+VAR kept : ANY; END_VAR
+METHOD Take
+VAR_INPUT Data : ANY; END_VAR
+kept := Data;
+END_METHOD
+METHOD Size : DINT
+Size := kept.diSize;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST_P : STRUCT a : INT; b : LREAL; END_STRUCT END_TYPE
+` + prog(`r : REAL := 1.5; l : LREAL := 2.25; d : DINT := -7; s : STRING(20) := 'pump'; t : TIME; e : (red, green); p : ST_P; arr : ARRAY[0..3] OF WORD; k : FB_Keep;
+      a, b, c, x, f, g, h, i, j : STRING; size : DINT; n : INT;`, `
+      a := Describe(r); b := Describe(l); c := Describe(d); x := Describe(s);
+      f := Describe(t); g := Describe(e); h := Describe(p); i := Describe(arr); j := Describe(12);
+      k.Take(p); size := k.Size();
+      n := ANY_TO_INT(l) + ANY_TO_INT(s = 'pump');`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.x')]).toEqual(['real 1.5', 'lreal 2.25', 'dint -7', 'string pump'])
+    expect([v(plc, 'MAIN.f'), v(plc, 'MAIN.g'), v(plc, 'MAIN.h'), v(plc, 'MAIN.i'), v(plc, 'MAIN.j')]).toEqual(['class 18', 'class 25', 'class 28', 'class 26', 'dint 12'])
+    expect([v(plc, 'MAIN.size'), v(plc, 'MAIN.n')]).toEqual([16, 3])
+  })
+
+  it('keeps a pointer in a whole number: the same place gives the same number, another place another', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Thing\nVAR id : ULINT; END_VAR\nMETHOD Identity : ULINT\nid := ADR(THIS^);\nIdentity := id;\nEND_METHOD\nEND_FUNCTION_BLOCK\nINTERFACE I_Any EXTENDS __SYSTEM.IQueryInterface\nEND_INTERFACE\n`
+      + prog(`a, b : FB_Thing; ia1, ia2, ib, viaPointer : ULINT; p : POINTER TO FB_Thing; arr : ARRAY[0..3] OF DINT; e0, e1, e2 : ULINT; x, y : INT; px, py, none : ULINT; nil : POINTER TO INT; ok : BOOL;`, `
+      ia1 := a.Identity(); ia2 := a.Identity(); ib := b.Identity();
+      p := ADR(a); viaPointer := p;
+      e0 := ADR(arr[0]); e1 := ADR(arr[1]); e2 := ADR(arr);
+      px := ADR(x); py := ADR(y); none := nil;
+      ok := ia1 = ia2 AND ia1 <> ib AND viaPointer = ia1 AND e1 - e0 = 4 AND px <> py AND px <> 0 AND none = 0;`))
+    expect(v(plc, 'MAIN.ok')).toBe(true)
+    expect(errors(run(prog('p : POINTER TO INT; n : ULINT;', 'p := n;')))[0]).toMatch(/Cannot convert ULINT to POINTER TO INT/)
+  })
+})
+
+describe('parts of a library that the project does not use', () => {
+  const lib = (name: string, text: string) => ({ name: name + '.st', text, library: 'Core' })
+  const CORE = [
+    lib('FB_Good', `FUNCTION_BLOCK FB_Good\nVAR_OUTPUT n : INT; END_VAR\nn := n + Helper();\nEND_FUNCTION_BLOCK`),
+    lib('Helper', `FUNCTION Helper : INT\nHelper := Settings.nStep;\nEND_FUNCTION`),
+    lib('Settings', `VAR_GLOBAL\n  nStep : INT := 3;\nEND_VAR`),
+    lib('FB_Broken', `FUNCTION_BLOCK FB_Broken\nVAR x : T_Missing; END_VAR\nx := NoSuchThing(1);\nEND_FUNCTION_BLOCK`),
+    lib('Broken', `VAR_GLOBAL\n  fbBroken : FB_Broken;\n  nBad : INT := NotThere;\nEND_VAR`),
+    lib('UsesBroken', `FUNCTION UsesBroken : INT\nVAR b : FB_Broken; END_VAR\nb();\nUsesBroken := 1;\nEND_FUNCTION`),
+  ]
+  const compile = (body: string, decl = 'g : FB_Good; r : INT;') => new Plc([{ name: 'MAIN.st', text: prog(decl, body) }, ...CORE])
+
+  it('do not stop the project, and are kept apart', () => {
+    const plc = compile('g(); r := g.n;')
+    expect(errors(plc)).toEqual([])
+    expect(plc.unused.filter(d => d.severity === 'error').map(d => d.msg)).toEqual([
+      'Unknown type "T_Missing".', 'Unknown name "NoSuchThing".', 'Unknown name "NotThere".',
+    ])
+    plc.scan(); plc.scan()
+    expect(plc.fault).toBeNull()
+    expect(v(plc, 'MAIN.r')).toBe(6)
+    // the list that could not be built is not shown
+    expect(plc.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.Settings'])
+  })
+
+  it('are not set up at all, unless they are marked linkalways', () => {
+    const noisy = (attr: string) => [
+      lib('FB_Shout', `FUNCTION_BLOCK FB_Shout\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR\nADSLOGSTR(ADSLOG_MSGTYPE_HINT, 'library part set up', '');\nEND_METHOD\nEND_FUNCTION_BLOCK`),
+      lib('Spare', `${attr}VAR_GLOBAL\n  fbShout : FB_Shout;\nEND_VAR`),
+      lib('MAIN', `PROGRAM MAIN\nVAR s : FB_Shout; END_VAR\nEND_PROGRAM`),
+    ]
+    const quiet = new Plc([{ name: 'MAIN.st', text: prog('n : INT;', 'n := n + 1;') }, ...noisy('')])
+    quiet.scan()
+    expect(quiet.log.map(l => l.msg)).toEqual([])
+    expect(quiet.symbols().map(s => s.name)).toEqual(['MAIN'])
+    const linked = new Plc([{ name: 'MAIN.st', text: prog('n : INT;', 'n := n + 1;') }, ...noisy("{attribute 'linkalways'}\n")])
+    linked.scan()
+    expect(linked.log.map(l => l.msg)).toEqual(['library part set up'])
+    expect(linked.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.Spare'])
+  })
+
+  it('calls the base function block with inputs', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Base\nVAR_INPUT bRun : BOOL; nStep : INT := 1; END_VAR\nVAR_OUTPUT n : INT; END_VAR\nIF bRun THEN n := n + nStep; END_IF\nEND_FUNCTION_BLOCK\n`
+      + `FUNCTION_BLOCK FB_Child EXTENDS FB_Base\nVAR_INPUT bGo : BOOL; END_VAR\nVAR seen : INT; END_VAR\nSUPER^(bRun := bGo, nStep := 5, n => seen);\nEND_FUNCTION_BLOCK\n`
+      + prog('c : FB_Child;', 'c(bGo := TRUE);'), 3)
+    expect([v(plc, 'MAIN.c.n'), v(plc, 'MAIN.c.seen'), v(plc, 'MAIN.c.bRun')]).toEqual([15, 15, true])
+  })
+
+  it('count as soon as the project uses that part, directly or through another part', () => {
+    expect(errors(compile('', 'b : FB_Broken;')).length).toBe(2)
+    expect(errors(compile('r := UsesBroken();')).length).toBe(2)
+    expect(errors(compile('r := Core.Broken.nBad;'))).toEqual(['Unknown type "T_Missing".', 'Unknown name "NoSuchThing".', 'Unknown name "NotThere".'])
+  })
+})
+
+describe('start-up', () => {
+  it('runs FB_init once for a function block in a global variable list', () => {
+    const fb = `FUNCTION_BLOCK FB_Shout\nVAR n : INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR\nGVL.nMade := GVL.nMade + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\nTYPE ST_Pair : STRUCT a, b : FB_Shout; END_STRUCT END_TYPE\n`
+    const plc = new Plc([{ name: 'MAIN.st', text: fb + prog('n : INT;', 'n := GVL.nMade;') }, { name: 'GVL.st', text: 'VAR_GLOBAL\n  nMade : INT;\n  one : FB_Shout;\n  three : ARRAY[1..3] OF FB_Shout;\n  pair : ST_Pair;\n  p : POINTER TO FB_Shout := ADR(one);\nEND_VAR' }])
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(6)
+    plc.reset(); plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(6)
+  })
+})

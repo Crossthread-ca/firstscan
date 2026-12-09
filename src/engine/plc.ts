@@ -34,6 +34,8 @@ export interface PlcOptions {
   utcOffsetMinutes?: number
   /** The simulated network the socket blocks use. Give two PLCs the same one and they can reach each other. */
   net?: Net
+  /** The project's own library name, for code that writes it before its own names (MyLib.FB_X). */
+  namespace?: string
 }
 
 const MAX_ARRAY_CHILDREN = 2000
@@ -60,6 +62,12 @@ export class Plc {
   private repoint: (() => void)[] = []
   private roots: Sym[] | null = null
 
+  /**
+   * Problems in parts of a library project that this project does not use. They do not stop it:
+   * TwinCAT does not build what nothing uses either.
+   */
+  unused: Diagnostic[] = []
+
   constructor(files: SourceFile[], opts: PlcOptions = {}) {
     this.files = files
     this.cycleMs = opts.cycleMs ?? 10
@@ -68,6 +76,7 @@ export class Plc {
     c.R.epochMs = opts.startTime ?? Date.now()
     c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
     if (opts.net) useNet(c, opts.net)
+    c.ownNs = (opts.namespace ?? '').toLowerCase()
     try {
       c.compile(files)
     } catch (e) {
@@ -76,7 +85,8 @@ export class Plc {
       }
     }
     const sys = c.systemFiles
-    const userProgs = [...c.pous.values()].filter(p => p.kind === 'program' && !p.system)
+    // the programs of a library the project refers to do not run by themselves
+    const userProgs = [...c.pous.values()].filter(p => p.kind === 'program' && !p.system && !c.libraryOf(p.file))
     const main = userProgs.find(p => p.name === 'main')
     this.entry = main ? [main] : userProgs
     c.R.log = (level, msg) => {
@@ -103,6 +113,7 @@ export class Plc {
     }
     this.diags = c.diags.filter(d => d.file >= sys).map(d => ({ ...d, file: d.file - sys }))
       .sort((a, b) => a.file - b.file || a.pos - b.pos)
+    this.unused = c.unused.map(d => ({ ...d, file: d.file - sys })).sort((a, b) => a.file - b.file || a.pos - b.pos)
     this.ok = !c.diags.some(d => d.severity === 'error')
     if (this.ok) {
       this.afterInit()
@@ -195,12 +206,14 @@ export class Plc {
     if (this.roots) return this.roots
     const out: Sym[] = []
     for (const p of this.c.pous.values()) {
-      if (p.kind !== 'program' || p.system) continue
+      if (p.kind !== 'program' || p.system || this.c.libraryOf(p.file)) continue
       out.push({ name: p.raw, path: p.raw, type: p.type, kind: 'program', get: () => p.inst, children: () => this.varSyms(p.allVars, () => p.inst!, p.raw) })
     }
     for (const g of this.c.gvls) {
-      if (g.system) continue
-      out.push({ name: g.raw, path: g.raw, type: { k: 'void' }, kind: 'gvl', get: () => g.store, children: () => this.varSyms(g.vars, () => g.store, g.raw) })
+      if (g.system || this.c.isDead(g.file)) continue
+      // the lists of a library carry its name: TcoCore.GVL
+      const lib = this.c.libraryOf(g.file), name = lib ? `${lib}.${g.raw}` : g.raw
+      out.push({ name, path: name, type: { k: 'void' }, kind: 'gvl', get: () => g.store, children: () => this.varSyms(g.vars, () => g.store, name) })
     }
     this.roots = out
     return out
@@ -281,6 +294,11 @@ export class Plc {
     const roots = this.symbols()
     let cur: Sym | undefined = roots.find(r => r.name.toLowerCase() === parts[0].toLowerCase())
     let i = 1
+    if (!cur && parts.length > 1) {
+      // a list of a library: TcoCore.GVL.x
+      cur = roots.find(r => r.name.toLowerCase() === `${parts[0]}.${parts[1]}`.toLowerCase())
+      if (cur) i = 2
+    }
     if (!cur) {
       // bare global variable name
       for (const g of roots) {

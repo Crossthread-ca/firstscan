@@ -200,3 +200,33 @@ export function elementRef(p: Ref, wanted: Type, fail: Fail): Ref {
   if (wanted.k !== 'array' && Array.isArray(p.v)) return p.v.length ? new Ref(p.v, 0, p.t?.k === 'array' ? p.t.elem : wanted) : fail('The pointer points to an empty array')
   return p
 }
+
+// ───────── a pointer as a number ─────────
+// Programs keep ADR(x) in a ULINT to tell two things apart, or to see whether two pointers mean
+// the same place. FirstScan has no memory addresses, so it hands out numbers: the same place
+// always gets the same number, two places never the same one. They are not real addresses, and
+// a number cannot be turned back into a pointer.
+
+const homes = new WeakMap<object, number>()
+const members = new WeakMap<object, Map<string, number>>()
+let nextHome = 0x10000000
+const SPACING = 0x1000000
+
+function home(o: object): number {
+  let n = homes.get(o)
+  if (n === undefined) { n = nextHome; nextHome += SPACING; homes.set(o, n) }
+  return n
+}
+
+export function addressOf(p: unknown): number {
+  if (!(p instanceof Ref)) return 0
+  const x = p.o[p.k]
+  // a structure, an array or a function block is one thing wherever a pointer to it was taken
+  if (x && typeof x === 'object' && !(x instanceof Ref)) return home(x)
+  if (typeof p.k === 'number') return home(p.o) + p.k * (p.t ? sizeOf(p.t) : 1)
+  let m = members.get(p.o)
+  if (!m) members.set(p.o, m = new Map())
+  let off = m.get(p.k)
+  if (off === undefined) { off = m.size * 16; m.set(p.k, off) }
+  return home(p.o) + off
+}

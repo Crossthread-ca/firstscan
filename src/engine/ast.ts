@@ -4,7 +4,7 @@ export interface Loc { file: number; pos: number; end: number; line: number; col
 
 // ───────── types as written in source ─────────
 export type TypeRef =
-  | { k: 'name'; name: string; raw: string; strLen?: Expr; loc: Loc }
+  | { k: 'name'; name: string; raw: string; strLen?: Expr; /** What stood before the last dot: TcoCore in TcoCore.TcoTask. */ ns?: string; loc: Loc }
   | { k: 'array'; dims: { lo: Expr; hi: Expr }[]; elem: TypeRef; loc: Loc }
   | { k: 'pointer'; to: TypeRef; loc: Loc }
   | { k: 'reference'; to: TypeRef; loc: Loc }
@@ -106,8 +106,8 @@ export interface PouDecl {
   name: string
   raw: string
   returnType?: TypeRef
-  extends?: { name: string; loc: Loc }
-  implements: { name: string; loc: Loc }[]
+  extends?: { name: string; ns?: string; loc: Loc }
+  implements: { name: string; ns?: string; loc: Loc }[]
   abstract: boolean
   vars: VarDecl[]
   body: Stmt[]
@@ -127,7 +127,7 @@ export interface TypeDecl {
   name: string
   raw: string
   def:
-    | { k: 'struct'; fields: VarDecl[]; extends?: { name: string; loc: Loc }; union: boolean }
+    | { k: 'struct'; fields: VarDecl[]; extends?: { name: string; ns?: string; loc: Loc }; union: boolean }
     | { k: 'enum'; members: EnumMember[]; base?: TypeRef; def?: Expr }
     | { k: 'alias'; type: TypeRef; init?: Init }
   attrs: string[]
@@ -149,7 +149,7 @@ export interface InterfaceDecl {
   k: 'interface'
   name: string
   raw: string
-  extends: { name: string; loc: Loc }[]
+  extends: { name: string; ns?: string; loc: Loc }[]
   methods: MethodDecl[]
   properties: PropertyDecl[]
   attrs: string[]

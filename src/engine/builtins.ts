@@ -373,7 +373,8 @@ DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
 // the native parts of the libraries in ./libs
 Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES)
 
-const CONV_SRC = new Set(Object.keys(ELEMENTARY))
+// ANY_TO_INT(x) converts from whatever x is
+const CONV_SRC = new Set([...Object.keys(ELEMENTARY), 'any'])
 function convTarget(name: string): Type | null {
   let m = /^to_([a-z_]+)$/.exec(name)
   if (m && ELEMENTARY[m[1]]) return ELEMENTARY[m[1]]

@@ -240,10 +240,11 @@ class Parser {
   }
 
   /** A name that may carry a library prefix: TcoCore.TcoObject → tcoobject. */
-  qualifiedName(what: string): { name: string; loc: Loc } {
+  qualifiedName(what: string): { name: string; ns?: string; loc: Loc } {
     let n = this.expectIdent(what)
-    while (this.isOp('.') && this.isIdent(this.peek())) { this.next(); n = this.next() }
-    return { name: n.v, loc: this.loc(n) }
+    let ns: string | undefined
+    while (this.isOp('.') && this.isIdent(this.peek())) { ns = n.v; this.next(); n = this.next() }
+    return { name: n.v, ns, loc: this.loc(n) }
   }
 
   isIdentOrAccess(t: Token) { return this.isIdent(t) || (t.k === 'kw' && ACCESS.has(t.v)) }
@@ -508,9 +509,10 @@ class Parser {
       this.fail(`Expected a type such as BOOL, INT or TON here, found ${this.describe(this.t)}`)
     }
     let nameTok = this.next()
-    // Library-qualified names: Tc2_Standard.TON → TON
-    while (this.isOp('.') && this.isIdent(this.peek())) { this.next(); nameTok = this.next() }
-    const ref: TypeRef = { k: 'name', name: nameTok.v, raw: nameTok.raw, loc: this.loc(nameTok) }
+    // Library-qualified names: Tc2_Standard.TON is TON, and the compiler is told which library was named
+    let ns: string | undefined
+    while (this.isOp('.') && this.isIdent(this.peek())) { ns = nameTok.v; this.next(); nameTok = this.next() }
+    const ref: TypeRef = { k: 'name', name: nameTok.v, raw: nameTok.raw, ns, loc: this.loc(nameTok) }
     if (nameTok.v === 'string' || nameTok.v === 'wstring') {
       if (this.isOp('(') || this.isOp('[')) {
         const close = this.next().v === '(' ? ')' : ']'

@@ -8,7 +8,7 @@ import type {
 } from './ast'
 import { parseFile } from './parser'
 import { PRELUDE, PRELUDE_NAME, TCUNIT, TCUNIT_NAME } from './prelude'
-import { elementRef, stepPointer } from './bytes'
+import { addressOf, elementRef, stepPointer } from './bytes'
 import { librariesFor } from './libs'
 import { libraryHint } from './libs/catalogue'
 import {
@@ -17,7 +17,7 @@ import {
   type ArrayType, type Callable, type EnumType, type FbType, type Field, type Frame, type Getter, type IntType,
   type ItfInfo, type Obj, type PouInfo, type PropInfo, type RealType, type Setter, type StmtFn, type StringType,
   type StructType, type TimeType, type Type, type VarInfo,
-  sizeOf,
+  sizeOf, typeClass,
 } from './types'
 import { compileBuiltin, isBuiltin } from './builtins'
 
@@ -44,9 +44,18 @@ export interface Gvl {
   name: string; raw: string; file: number
   vars: VarInfo[]; byName: Map<string, VarInfo>
   store: Obj; qualifiedOnly: boolean; system: boolean
+  /** The library project it comes from, lower case; '' for the project itself and for what is built in. */
+  ns: string
 }
 
-export interface SourceFile { name: string; text: string }
+/** Does FirstScan have its own version of (part of) this Beckhoff library? Then a reference to it needs no project. */
+export function isBuiltInLibrary(name: string): boolean { const n = name.toLowerCase(); return LIBS.has(n) || n === 'tcunit' }
+
+export interface SourceFile {
+  name: string; text: string
+  /** Set for a file of a library project the project refers to: the library's namespace, such as TcoCore. */
+  library?: string
+}
 
 /** An identifier in program code whose live value can be shown next to it in the editor. */
 export interface InlineProbe { file: number; pos: number; end: number; t: Type; get: () => any }
@@ -78,7 +87,7 @@ export type Res =
   | { r: 'prog'; pou: PouInfo }
   | { r: 'method'; name: string; raw: string; sig: Callable | null; self: Getter; virt: boolean; fixed?: Callable }
   | { r: 'super'; pou: PouInfo }
-  | { r: 'lib' }
+  | { r: 'lib'; ns?: string }
 
 export interface Ctx {
   /** The function block or program whose instance is fr.self. */
@@ -94,7 +103,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -146,6 +155,95 @@ export class Compiler {
   /** Names of the built-in library that the project has replaced with its own. */
   replaced: string[] = []
 
+  // Library projects. What a library declares is kept under "library.name", so a library and the
+  // project (or two libraries) may use the same name; key() finds the one a piece of code means.
+  /** For every file: the library it belongs to (lower case), '' for the project and the built-in files. */
+  private fileNs: string[] = []
+  /** The libraries, in the order they are searched. */
+  private nsOrder: string[] = []
+  private nsRaw = new Map<string, string>()
+  /** Every key a program, function block, function, type, interface or variable list is kept under. */
+  private keys = new Set<string>()
+  /** The names among them that the project itself declares. */
+  private ownKeys = new Set<string>()
+  /** The project's own library name: "MyLib.X" in its own code is X. */
+  ownNs = ''
+  /** The file every key was declared in. */
+  private keyFile = new Map<string, number>()
+  /** For every file: the files whose declarations its code uses. */
+  private uses: Set<number>[] = []
+  /**
+   * Files of libraries that the project uses nothing of. Nothing of them is set up or run, as in
+   * TwinCAT, where what nothing refers to is left out of the build unless it is marked 'linkalways'.
+   */
+  private dead = new Set<number>()
+  /** Library files marked {attribute 'linkalways'}: they count as used. */
+  private always = new Set<number>()
+  /**
+   * Problems in parts of a library that the project does not use. They do not stop the project:
+   * TwinCAT does not build what nothing uses either.
+   */
+  unused: Diagnostic[] = []
+
+  /** Is this file a part of a library that the project does not use and that could not be compiled? */
+  isDead(file: number): boolean { return this.dead.has(file) }
+
+  private use(from: number, to: number | undefined) {
+    if (to === undefined || to === from || to < this.systemFiles) return
+    (this.uses[from] ??= new Set()).add(to)
+  }
+
+  /** The library a file belongs to, as it is written; '' for the project's own files. */
+  libraryOf(file: number): string { return this.nsRaw.get(this.fileNs[file] ?? '') ?? '' }
+
+  /**
+   * The key of what `name` means in `file`. Its own library comes first, then the project,
+   * then the other libraries, then what is built in. `ns` is the library written before the name.
+   */
+  private key(name: string, file: number, ns?: string): string {
+    if (!this.nsOrder.length) return name
+    const k = this.findKey(name, file, ns)
+    this.use(file, this.keyFile.get(k))
+    return k
+  }
+  private findKey(name: string, file: number, ns?: string): string {
+    if (ns !== undefined && this.nsRaw.has(ns)) return ns + '.' + name
+    const own = this.fileNs[file]
+    if (own && this.keys.has(own + '.' + name)) return own + '.' + name
+    if (this.ownKeys.has(name)) return name
+    for (const n of this.nsOrder) if (n !== own && this.keys.has(n + '.' + name)) return n + '.' + name
+    return name
+  }
+
+  /** Once everything is compiled: set aside the problems in parts of libraries that the project does not use. */
+  private settleLibraries() {
+    if (!this.nsOrder.length) return
+    const reached = new Set<number>()
+    const todo: number[] = []
+    for (let f = this.systemFiles; f < this.files.length; f++) if (!this.fileNs[f] || this.always.has(f)) { reached.add(f); todo.push(f) }
+    while (todo.length) for (const t of this.uses[todo.pop()!] ?? []) if (!reached.has(t)) { reached.add(t); todo.push(t) }
+    for (let f = this.systemFiles; f < this.files.length; f++) if (!reached.has(f)) this.dead.add(f)
+    const kept: Diagnostic[] = []
+    for (const d of this.diags) (this.dead.has(d.file) ? this.unused : kept).push(d)
+    this.diags = kept
+  }
+  /** Where a declaration is kept: under its plain name, or under "library.name". */
+  private keyFor(name: string, file: number): string { const ns = this.fileNs[file]; return ns ? ns + '.' + name : name }
+  private declare(name: string, file: number): string {
+    const ns = this.fileNs[file]
+    const key = this.keyFor(name, file)
+    this.keys.add(key)
+    if (!this.keyFile.has(key)) this.keyFile.set(key, file)
+    if (!ns && file >= this.systemFiles) this.ownKeys.add(key)
+    return key
+  }
+  /** How near a declaration is to the code in `file`: 0 its own library (or project), 1 the project, 2 another library, 3 built in. */
+  private rank(declFile: number, file: number): number {
+    if (declFile < this.systemFiles) return 3
+    const ns = this.fileNs[declFile], own = this.fileNs[file]
+    return ns === own ? 0 : ns ? 2 : 1
+  }
+
   // ───────── diagnostics ─────────
   err(loc: Loc, msg: string) { this.diag('error', loc, msg) }
   warn(loc: Loc, msg: string) { this.diag('warning', loc, msg) }
@@ -164,6 +262,12 @@ export class Compiler {
     for (const lib of librariesFor(files)) system.push({ name: lib.file, text: lib.text })
     this.files = [...system, ...files]
     this.systemFiles = system.length
+    this.fileNs = this.files.map(f => (f.library ?? '').toLowerCase())
+    for (const f of this.files) {
+      if (!f.library || this.nsRaw.has(f.library.toLowerCase())) continue
+      this.nsRaw.set(f.library.toLowerCase(), f.library)
+      this.nsOrder.push(f.library.toLowerCase())
+    }
     const parsed: { decls: Decl[]; file: number }[] = []
     this.files.forEach((f, i) => {
       const base = f.name.replace(/\.[^.]*$/, '')
@@ -176,6 +280,7 @@ export class Compiler {
     for (const { decls, file } of parsed) {
       const fileBase = this.files[file].name.replace(/\.[^.]*$/, '')
       for (const d of decls) {
+        if (this.fileNs[file] && d.attrs.some(a => /linkalways/i.test(a))) this.always.add(file)
         if (d.k === 'pou') this.registerPou(d, file)
         else if (d.k === 'type') this.registerType(d, file)
         else if (d.k === 'interface') this.registerItf(d, file)
@@ -183,7 +288,7 @@ export class Compiler {
       }
     }
     // 2. resolve types, variables and signatures
-    for (const [, td] of this.typeDecls) this.finishType(td.decl.name)
+    for (const key of [...this.typeDecls.keys()]) this.finishType(key)
     for (const itf of this.itfs.values()) this.finishItf(itf)
     for (const pou of [...this.pous.values(), ...this.funcs.values()]) this.finishPou(pou)
     for (const g of this.gvls) for (const v of g.vars) this.finishGlobalVar(g, v)
@@ -194,6 +299,7 @@ export class Compiler {
     }
     for (const pou of [...this.pous.values(), ...this.funcs.values()]) this.compilePou(pou)
     this.checkInterfaces()
+    this.settleLibraries()
   }
 
   get ok() { return !this.diags.some(d => d.severity === 'error') }
@@ -220,48 +326,54 @@ export class Compiler {
   }
 
   private registerPou(d: PouDecl, file: number) {
-    if (this.taken(d.name, d.raw, { ...d.loc, file })) return
+    const key = this.keyFor(d.name, file)
+    if (this.taken(key, d.raw, { ...d.loc, file })) return
+    this.declare(d.name, file)
     const pou: PouInfo = {
-      kind: d.kind, name: d.name, raw: d.raw, decl: d, file, itfs: [], vars: [], allVars: [], byName: new Map(),
+      kind: d.kind, name: key, raw: d.raw, decl: d, file, itfs: [], vars: [], allVars: [], byName: new Map(),
       inputs: [], outputs: [], inouts: [], temps: [], methods: new Map(), props: new Map(), ownMethods: [], ownProps: [],
       body: null, type: null as any, inst: null, abstract: d.abstract, state: 0, system: file < this.systemFiles,
     }
-    pou.type = { k: 'fb', name: d.name, raw: d.raw, pou }
-    if (d.kind === 'function') this.funcs.set(d.name, pou)
+    pou.type = { k: 'fb', name: key, raw: d.raw, pou }
+    if (d.kind === 'function') this.funcs.set(key, pou)
     else {
-      this.pous.set(d.name, pou)
-      if (d.kind === 'fb') this.types.set(d.name, pou.type)
+      this.pous.set(key, pou)
+      if (d.kind === 'fb') this.types.set(key, pou.type)
     }
   }
 
   private registerType(d: TypeDecl, file: number) {
-    if (this.taken(d.name, d.raw, { ...d.loc, file })) return
-    this.typeDecls.set(d.name, { decl: d, file })
+    const key = this.keyFor(d.name, file)
+    if (this.taken(key, d.raw, { ...d.loc, file })) return
+    this.declare(d.name, file)
+    this.typeDecls.set(key, { decl: d, file })
     if (d.def.k === 'struct') {
-      this.types.set(d.name, { k: 'struct', name: d.name, raw: d.raw, fields: [], byName: new Map(), union: d.def.union, decl: d, file, done: false })
+      this.types.set(key, { k: 'struct', name: key, raw: d.raw, fields: [], byName: new Map(), union: d.def.union, decl: d, file, done: false })
     } else if (d.def.k === 'enum') {
       const e: EnumType = {
-        k: 'enum', name: d.name, raw: d.raw, base: T.INT, members: new Map(), byValue: new Map(), def: 0,
+        k: 'enum', name: key, raw: d.raw, base: T.INT, members: new Map(), byValue: new Map(), def: 0,
         qualifiedOnly: d.attrs.some(a => /qualified_only/i.test(a)), strict: d.attrs.some(a => /'strict'/i.test(a)), done: false, decl: d, file,
       }
-      this.types.set(d.name, e)
+      this.types.set(key, e)
       this.enums.push(e)
     }
   }
 
   private registerItf(d: InterfaceDecl, file: number) {
-    if (this.taken(d.name, d.raw, { ...d.loc, file })) return
-    const info: ItfInfo = { name: d.name, raw: d.raw, decl: d, file, bases: [], methods: new Map(), props: new Map(), type: null as any, state: 0 }
-    info.type = { k: 'itf', name: d.name, raw: d.raw, info }
-    this.itfs.set(d.name, info)
-    this.types.set(d.name, info.type)
+    const key = this.keyFor(d.name, file)
+    if (this.taken(key, d.raw, { ...d.loc, file })) return
+    this.declare(d.name, file)
+    const info: ItfInfo = { name: key, raw: d.raw, decl: d, file, bases: [], methods: new Map(), props: new Map(), type: null as any, state: 0 }
+    info.type = { k: 'itf', name: key, raw: d.raw, info }
+    this.itfs.set(key, info)
+    this.types.set(key, info.type)
   }
 
   private registerGvl(d: GlobalBlock, file: number, fileBase: string) {
-    const key = fileBase.toLowerCase()
+    const key = this.declare(fileBase.toLowerCase(), file)
     let g = this.gvlByName.get(key)
     if (!g) {
-      g = { name: key, raw: fileBase, file, vars: [], byName: new Map(), store: {}, qualifiedOnly: false, system: file < this.systemFiles }
+      g = { name: key, raw: fileBase, file, vars: [], byName: new Map(), store: {}, qualifiedOnly: false, system: file < this.systemFiles, ns: this.fileNs[file] }
       this.gvls.push(g)
       this.gvlByName.set(key, g)
     }
@@ -292,7 +404,7 @@ export class Compiler {
         }
         const el = ELEMENTARY[ref.name]
         if (el) return el
-        return this.namedType(ref.name, ref.raw, loc)
+        return this.namedType(this.key(ref.name, file, ref.ns), ref.raw, loc)
       }
       case 'array': {
         const elem = this.resolveType(ref.elem, file, consts)
@@ -368,7 +480,7 @@ export class Compiler {
     if (s.done) return s
     s.done = true
     if (d.def.extends) {
-      const baseName = d.def.extends.name
+      const baseName = this.key(d.def.extends.name, td.file, d.def.extends.ns)
       const base = this.typeDecls.has(baseName) ? this.finishType(baseName) : this.types.get(baseName)
       if (base && base.k === 'struct') {
         if (base === s) this.err(loc, `${d.raw} cannot extend itself`)
@@ -427,7 +539,7 @@ export class Compiler {
     if (itf.state) return
     itf.state = 1
     for (const b of itf.decl.extends) {
-      const base = this.itfs.get(b.name)
+      const base = this.itfs.get(this.key(b.name, itf.file, b.ns))
       if (!base) { const home = libraryHint(b.name); this.err({ ...b.loc, file: itf.file }, `Unknown interface "${b.name}"${home && '.' + home}`); continue }
       this.finishItf(base)
       itf.bases.push(base)
@@ -540,7 +652,7 @@ export class Compiler {
       return
     }
     if (d.extends) {
-      const base = this.pous.get(d.extends.name)
+      const base = this.pous.get(this.key(d.extends.name, pou.file, d.extends.ns))
       const eloc = { ...d.extends.loc, file: pou.file }
       if (!base || base.kind !== 'fb') { const home = libraryHint(d.extends.name); this.err(eloc, `Unknown function block "${d.extends.name}" after EXTENDS${home && '.' + home}`) }
       else if (pou.kind !== 'fb') this.err(eloc, 'Only a FUNCTION_BLOCK can extend another one')
@@ -555,7 +667,7 @@ export class Compiler {
       }
     }
     for (const i of d.implements) {
-      const itf = this.itfs.get(i.name)
+      const itf = this.itfs.get(this.key(i.name, pou.file, i.ns))
       if (!itf) { const home = libraryHint(i.name); this.err({ ...i.loc, file: pou.file }, `Unknown interface "${i.name}" after IMPLEMENTS${home && '.' + home}`) }
       else pou.itfs.push(itf)
     }
@@ -821,15 +933,31 @@ export class Compiler {
     this.R.budget = 50_000_000
     for (const g of this.gvls) {
       for (const k of Object.keys(g.store)) delete g.store[k]
-      // constants first: other start values may use them
-      for (const v of g.vars) g.store[v.key] = this.defaultOf(v.type)()
+      // every variable gets a value first, because the start value of one may use another. Function blocks
+      // wait for their own turn below: making one here as well would run its FB_init twice
+      for (const v of g.vars) if (!this.dead.has(v.file) && !this.holdsFb(v.type)) g.store[v.key] = this.defaultOf(v.type)()
     }
     for (const pass of [true, false]) {
-      for (const g of this.gvls) for (const v of g.vars) if (v.constant === pass) g.store[v.key] = v.init!(NOFRAME)
+      for (const g of this.gvls) for (const v of g.vars) if (v.constant === pass && !this.dead.has(v.file)) g.store[v.key] = v.init!(NOFRAME)
     }
-    for (const s of this.statics) for (const v of s.vars) s.store[v.key] = v.init ? v.init(NOFRAME) : this.defaultOf(v.type)()
+    for (const s of this.statics) for (const v of s.vars) if (!this.dead.has(v.file)) s.store[v.key] = v.init ? v.init(NOFRAME) : this.defaultOf(v.type)()
     for (const p of this.pous.values()) if (p.kind === 'program') p.inst = null
-    for (const p of this.pous.values()) if (p.kind === 'program') p.inst = this.newInstance(p, true)
+    for (const p of this.pous.values()) if (p.kind === 'program' && !this.dead.has(p.file)) p.inst = this.newInstance(p, true)
+  }
+
+  private fbInside = new Map<Type, boolean>()
+  /** Is this a function block, or an array or structure with function blocks in it? */
+  private holdsFb(t: Type): boolean {
+    if (t.k === 'fb') return true
+    if (t.k === 'array') return this.holdsFb(t.elem)
+    if (t.k !== 'struct') return false
+    let known = this.fbInside.get(t)
+    if (known === undefined) {
+      this.fbInside.set(t, false)
+      known = t.fields.some(f => this.holdsFb(f.type))
+      this.fbInside.set(t, known)
+    }
+    return known
   }
 
   // ───────── typed copy helpers ─────────
@@ -1163,6 +1291,12 @@ export class Compiler {
     const from = v.t
     const g = v.get
     if (from.k === 'error' || to.k === 'error') return g
+    // an input of type ANY takes any variable: where it is, what it is and how big it is
+    if (to.k === 'struct' && to.name === 'any' && to.file < this.systemFiles && from !== to) {
+      const t = from.k === 'anyint' ? T.DINT : from.k === 'anyreal' ? T.LREAL : from
+      const cls = typeClass(t), size = sizeOf(t), ref = v.ref
+      return fr => ({ pvalue: ref ? ref(fr) : new Ref({ v: g(fr) }, 'v', t), typeclass: cls, disize: size })
+    }
     const bad = (extra = ''): Getter => {
       this.err(loc, `Cannot convert ${typeName(from)} to ${typeName(to)}.${extra}`)
       return g
@@ -1176,6 +1310,8 @@ export class Compiler {
       case 'int': {
         const wrap = wrapFor(to)
         const [lo, hi] = intRange(to)
+        // ADR(x) kept in a ULINT: a number that stands for the place (see addressOf)
+        if ((from.k === 'pointer' || from.k === 'itf') && to.bits >= 32) return fr => wrap(addressOf(g(fr)))
         if (from.k === 'anyint') {
           if (v.cv !== undefined && v.cv < 0 && !to.signed && v.cv >= -hi - 1) {
             const stored = wrap(v.cv)
@@ -1444,7 +1580,7 @@ export class Compiler {
   }
 
   private constBusy = new Set<VarDecl>()
-  private resolveName(name: string, raw: string, ctx: Ctx, loc: Loc): Res {
+  private resolveName(name: string, raw: string, ctx: Ctx, loc: Loc, ns?: string): Res {
     // 0. while working out array bounds: CONSTANTs declared in the same POU
     if (ctx.consts) {
       const d = ctx.consts.get(name)
@@ -1491,45 +1627,83 @@ export class Compiler {
       const m = pou.methods.get(name)
       if (m) return { r: 'method', name, raw: m.raw, sig: m, self: fr => fr.self, virt: true }
     }
-    // 3. global variables
-    let found: Val | null = null
-    let foundIn = ''
+    // 3. global variables: the nearest list that has one of this name (see rank)
+    let at: { g: Gvl; v: VarInfo } | null = null
+    let best = 9
     for (const g of this.gvls) {
-      if (g.qualifiedOnly) continue
+      if (g.qualifiedOnly || (ns !== undefined && g.ns !== ns)) continue
       const v = g.byName.get(name)
       if (!v) continue
-      if (found && !g.system) { this.err(loc, `"${raw}" exists in both ${foundIn} and ${g.raw}. Write ${g.raw}.${raw} to say which one`); break }
-      if (found) continue
-      found = this.globalVal(g, v, ctx)
-      foundIn = g.raw
+      const rank = this.rank(g.file, ctx.file)
+      if (rank > best) continue
+      if (rank === best) {
+        // two lists of the same project (or library) hold it: say which. Between two libraries the first one counts
+        if (rank < 3 && at!.g.ns === g.ns) { this.err(loc, `"${raw}" exists in both ${at!.g.raw} and ${g.raw}. Write ${g.raw}.${raw} to say which one`); break }
+        continue
+      }
+      at = { g, v }
+      best = rank
     }
-    if (found) return found
-    // 4. things with a name of their own
-    const prog = this.pous.get(name)
+    if (at) { this.use(ctx.file, at.v.file); return this.globalVal(at.g, at.v, ctx) }
+    // 4. a library the project refers to: TcoCore.TcoTask
+    if (ns === undefined && this.nsRaw.has(name) && !this.ownKeys.has(name)) return { r: 'lib', ns: name }
+    // things with a name of their own
+    const key = this.key(name, ctx.file, ns)
+    const prog = this.pous.get(key)
     if (prog) {
       if (prog.kind === 'program') return { r: 'prog', pou: prog }
       return { r: 'type', t: prog.type }
     }
-    const fn = this.funcs.get(name)
+    const fn = this.funcs.get(key)
     if (fn) { this.finishPou(fn); return { r: 'func', fn: fn.fn! } }
-    const gv = this.gvlByName.get(name)
+    const gv = this.gvlByName.get(key)
     if (gv) return { r: 'gvl', gvl: gv }
-    if (this.types.has(name) || this.typeDecls.has(name)) return { r: 'type', t: this.namedType(name, raw, loc) }
-    if (ELEMENTARY[name]) return { r: 'type', t: ELEMENTARY[name] }
-    // 5. enum values without their type name
+    if (this.types.has(key) || this.typeDecls.has(key)) return { r: 'type', t: this.namedType(key, raw, loc) }
+    if (ns === undefined && ELEMENTARY[name]) return { r: 'type', t: ELEMENTARY[name] }
+    // 5. enum values without their type name: again the nearest
+    let value: { en: EnumType; value: number } | null = null
+    best = 9
     for (const en of this.enums) {
       if (en.qualifiedOnly) continue
+      const file = en.file ?? ctx.file
+      if (ns !== undefined && this.fileNs[file] !== ns) continue
+      const rank = this.rank(file, ctx.file)
+      if (rank >= best) continue
       if (!en.done && en.decl) this.finishType(en.name)
       const m = en.members.get(name)
-      if (m) return { r: 'val', t: en, get: () => m.value, cv: m.value, exact: true }
+      if (m) { value = { en, value: m.value }; best = rank }
     }
+    if (value) { const { en, value: n } = value; this.use(ctx.file, en.file); return { r: 'val', t: en, get: () => n, cv: n, exact: true } }
+    if (ns !== undefined) { this.err(loc, `The library ${this.nsRaw.get(ns)} has nothing called "${raw}"`); return this.bad() }
     if (isBuiltin(name)) return { r: 'builtin', name }
-    if (LIBS.has(name)) return { r: 'lib' }
+    if (LIBS.has(name) || name === this.ownNs) return { r: 'lib' }
     // a qualified-only global used without its list name gets a pointed message
     for (const g of this.gvls) if (g.byName.has(name)) { this.err(loc, `"${raw}" lives in ${g.raw}, which is marked qualified_only. Write ${g.raw}.${raw}`); return this.bad() }
     for (const en of this.enums) if (en.members.has(name)) { this.err(loc, `"${raw}" is a value of ${en.raw}, which is marked qualified_only. Write ${en.raw}.${raw}`); return this.bad() }
     this.err(loc, `Unknown name "${raw}".${libraryHint(name) || this.suggest(name, ctx)}`)
     return this.bad()
+  }
+
+  /** FB_Motor.MAX_SPEED: a CONSTANT of a function block, read through the name of the block. */
+  private typeConstant(pou: PouInfo, name: string, loc: Loc): Val | null {
+    for (let p: PouInfo | undefined = pou, depth = 0; p && depth < 32; depth++) {
+      const vd = p.decl.vars.find(v => v.name === name && v.constant)
+      if (vd) {
+        if (vd.init?.k !== 'expr') { this.err(loc, `${p.raw}.${vd.raw} has no value that can be read here`); return this.bad() }
+        if (this.constBusy.has(vd)) { this.err(loc, `The constant ${vd.raw} depends on itself`); return this.bad() }
+        this.constBusy.add(vd)
+        const val = this.expr(vd.init.e, { pou: null, call: null, file: p.file, noProbe: true, consts: this.localConsts(p.decl.vars) })
+        const t = this.resolveType(vd.type, p.file)
+        this.constBusy.delete(vd)
+        if (val.cv === undefined || t.k === 'error') { if (t.k !== 'error' && val.t.k !== 'error') this.err(loc, `${p.raw}.${vd.raw} is not a value that is known before the program runs`); return this.bad() }
+        const cv = this.coerce(val, t, loc, true)(NOFRAME)
+        return { r: 'val', t, get: () => cv, cv, exact: true }
+      }
+      // the base function block, by its declaration: this may be asked before the blocks are worked out
+      const ext: { name: string; ns?: string } | undefined = p.decl.extends
+      p = ext ? this.pous.get(this.key(ext.name, p.file, ext.ns)) : undefined
+    }
+    return null
   }
 
   private propVal(p: PropInfo, self: Getter, loc: Loc, inside: boolean): Val {
@@ -1574,8 +1748,8 @@ export class Compiler {
     switch (o.r) {
       case 'lib': {
         // Tc2_Standard.TON, Tc2_System.ADSLOGSTR …
-        if (isBuiltin(name)) return { r: 'builtin', name }
-        return this.resolveName(name, raw, { pou: null, call: null, file: ctx.file, noProbe: true }, nloc)
+        if (o.ns === undefined && isBuiltin(name)) return { r: 'builtin', name }
+        return this.resolveName(name, raw, { pou: null, call: null, file: ctx.file, noProbe: true }, nloc, o.ns)
       }
       case 'gvl': {
         const v = o.gvl.byName.get(name)
@@ -1587,6 +1761,10 @@ export class Compiler {
           const m = o.t.members.get(name)
           if (!m) { this.err(nloc, `${o.t.raw} has no value "${raw}". It has: ${[...o.t.members.values()].map(x => x.raw).slice(0, 10).join(', ')}`); return this.bad() }
           return { r: 'val', t: o.t, get: () => m.value, cv: m.value, exact: true }
+        }
+        if (o.t.k === 'fb') {
+          const c = this.typeConstant(o.t.pou, name, nloc)
+          if (c) return c
         }
         this.err(loc, `${typeName(o.t)} is a type. Declare a variable of this type and use that`)
         return this.bad()
@@ -2104,9 +2282,20 @@ export class Compiler {
       }
       case 'super': {
         const base = f.pou
-        if (e.args.length) this.err(loc, 'SUPER^() takes no arguments. Set the inputs before the call')
+        // SUPER^(bStart := TRUE): the inputs are those of this same instance
+        const bound = e.args.length ? this.bindArgs(base.raw, this.params(base.allVars), e.args, ctx, loc, { named: true, fresh: false }) : null
+        const before = bound?.before ?? [], after = bound?.after ?? []
         const R = this.R
-        return { r: 'val', t: T.VOID, get: fr => { if (++R.depth > MAX_DEPTH) this.fault('Too many nested calls'); base.body!(fr); R.depth-- } }
+        return {
+          r: 'val', t: T.VOID,
+          get: fr => {
+            for (const b of before) b(fr, fr.self)
+            if (++R.depth > MAX_DEPTH) this.fault('Too many nested calls')
+            base.body!(fr)
+            R.depth--
+            for (const a of after) a(fr, fr.self)
+          },
+        }
       }
       case 'val': {
         if (f.t.k === 'error') { for (const a of e.args) if (a.value) this.expr(a.value, ctx); return f }

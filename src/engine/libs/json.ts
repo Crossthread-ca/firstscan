@@ -504,6 +504,60 @@ function writerOp(fr: Frame, c: Compiler, op: string, a: any, b: any, x: any, y:
   return 0
 }
 
+/** The full name of the variable a pointer points at, as ADS names it: MAIN.fbPump.stData. '' when it is not one that has a name. */
+function symbolName(c: Compiler, p: Ref): string {
+  const x = p.o[p.k]
+  const target = x && typeof x === 'object' && !(x instanceof Ref) ? x : null
+  const seen = new Set<object>()
+  let budget = 200000
+  const inside = (val: any, t: Type, path: string, depth: number): string => {
+    if (!val || typeof val !== 'object' || val instanceof Ref || depth > 12 || seen.has(val) || budget-- < 0) return ''
+    seen.add(val)
+    if (t.k === 'fb') return members(val, t.pou.allVars.map(v => ({ key: v.key, raw: v.raw, type: v.type, skip: v.byRef })), path, depth)
+    if (t.k === 'struct') return members(val, t.fields.map(f => ({ key: f.name, raw: f.raw, type: f.type, skip: false })), path, depth)
+    if (t.k === 'array') {
+      const name = (i: number) => {
+        const idx: number[] = []
+        for (let d = t.dims.length - 1, rest = i; d >= 0; d--) { const n = t.dims[d].hi - t.dims[d].lo + 1; idx.unshift(t.dims[d].lo + (rest % n)); rest = Math.floor(rest / n) }
+        return `${path}[${idx.join(',')}]`
+      }
+      const simple = t.elem.k !== 'fb' && t.elem.k !== 'struct' && t.elem.k !== 'array'
+      if (!target && val === p.o && typeof p.k === 'number') return name(p.k)
+      if (simple) return ''
+      for (let i = 0; i < val.length; i++) {
+        if (target && val[i] === target) return name(i)
+        const r = inside(val[i], t.elem, name(i), depth + 1)
+        if (r) return r
+      }
+    }
+    return ''
+  }
+  const members = (obj: any, vars: { key: string; raw: string; type: Type; skip: boolean }[], path: string, depth: number): string => {
+    for (const v of vars) {
+      if (v.skip) continue
+      const here = `${path}.${v.raw}`
+      if (target ? obj[v.key] === target : obj === p.o && v.key === p.k) return here
+    }
+    for (const v of vars) {
+      if (v.skip) continue
+      const r = inside(obj[v.key], v.type, `${path}.${v.raw}`, depth + 1)
+      if (r) return r
+    }
+    return ''
+  }
+  for (const pou of c.pous.values()) {
+    if (pou.kind !== 'program' || pou.system || !pou.inst) continue
+    const r = members(pou.inst, pou.allVars.map(v => ({ key: v.key, raw: v.raw, type: v.type, skip: v.byRef })), pou.raw, 0)
+    if (r) return r
+  }
+  for (const g of c.gvls) {
+    if (g.system) continue
+    const r = members(g.store, g.vars.map(v => ({ key: v.key, raw: v.raw, type: v.type, skip: v.byRef })), g.raw, 0)
+    if (r) return r
+  }
+  return ''
+}
+
 /** FB_JsonReadWriteDataType's own methods: a = type name, b = pointer, then what the method needs. */
 function symbolOp(_fr: Frame, c: Compiler, op: string, a: any, b: any, x: any, y: any): any {
   switch (op) {
@@ -518,6 +572,8 @@ function symbolOp(_fr: Frame, c: Compiler, op: string, a: any, b: any, x: any, y
       fromNode(t, n, b.v, v => { b.v = v })
       return 1
     }
+    case 'symName': return b instanceof Ref ? symbolName(c, b) : ''
+    case 'copySymName': return b instanceof Ref ? copyOut(x, Number(y), symbolName(c, b)) : 0
     case 'typeName': { const t = typeAt(c, b, ''); return t && 'raw' in t ? (t as { raw: string }).raw : t && 'name' in t ? (t as { name: string }).name : '' }
   }
   return 0
@@ -743,5 +799,7 @@ END_FUNCTION_BLOCK
 
 // Turns a PLC variable into JSON by its type, and JSON back into a variable.
 FUNCTION_BLOCK FB_JsonReadWriteDataType
-${method('AddJsonValueFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + SYMBOL + '\n' + HR, `AddJsonValueFromSymbol := __FS_JW('symValue', fbWriter, '', sDatatype, pData) <> 0;\nIF NOT AddJsonValueFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('AddJsonKeyValueFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + cref('sKey', 'sDatatype') + '\n' + input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `AddJsonKeyValueFromSymbol := __FS_JW('symKeyValue', fbWriter, sKey, sDatatype, pData) <> 0;\nIF NOT AddJsonKeyValueFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('AddJsonKeyPropertiesFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + cref('sKey', 'sDatatype', 'sProperties') + '\n' + HR, `AddJsonKeyPropertiesFromSymbol := __FS_JW('symKeyProps', fbWriter, sKey, sDatatype, sProperties) <> 0;\nIF NOT AddJsonKeyPropertiesFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('GetJsonStringFromSymbol : STRING(255)', SYMBOL + '\n' + HR, `GetJsonStringFromSymbol := __FS_JS_S('json', sDatatype, pData);`)}${method('GetSizeJsonStringFromSymbol : UDINT', SYMBOL + '\n' + HR, `GetSizeJsonStringFromSymbol := __FS_JS('jsonSize', sDatatype, pData);`)}${method('CopyJsonStringFromSymbol : UDINT', SYMBOL + '\n' + cref('pDoc') + '\n' + input('nDoc : UDINT') + '\n' + HR, `CopyJsonStringFromSymbol := __FS_JS('copyJson', sDatatype, pData, ADR(pDoc), nDoc);`)}${method('GetJsonStringFromSymbolProperties : STRING(255)', cref('sDatatype', 'sProperties') + '\n' + HR, `GetJsonStringFromSymbolProperties := __FS_JS_S('props', sDatatype, sProperties);`)}${method('CopyJsonStringFromSymbolProperties : UDINT', cref('sDatatype', 'sProperties', 'pDoc') + '\n' + input('nDoc : UDINT') + '\n' + HR, `CopyJsonStringFromSymbolProperties := __FS_JS('copyProps', sDatatype, sProperties, ADR(pDoc), nDoc);`)}${method('SetSymbolFromJson : BOOL', cref('sJson', 'sDatatype') + '\n' + input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `SetSymbolFromJson := __FS_JS('set', sDatatype, pData, sJson) <> 0;\nIF NOT SetSymbolFromJson THEN hrErrorCode := -2147467259; END_IF`)}${method('GetDataTypeNameByAddress : STRING', input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `GetDataTypeNameByAddress := __FS_JS_S('typeName', '', pData);`)}END_FUNCTION_BLOCK
+${method('AddJsonValueFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + SYMBOL + '\n' + HR, `AddJsonValueFromSymbol := __FS_JW('symValue', fbWriter, '', sDatatype, pData) <> 0;\nIF NOT AddJsonValueFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('AddJsonKeyValueFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + cref('sKey', 'sDatatype') + '\n' + input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `AddJsonKeyValueFromSymbol := __FS_JW('symKeyValue', fbWriter, sKey, sDatatype, pData) <> 0;\nIF NOT AddJsonKeyValueFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('AddJsonKeyPropertiesFromSymbol : BOOL', 'VAR_IN_OUT\n    fbWriter : FB_JsonSaxWriter;\nEND_VAR\n' + cref('sKey', 'sDatatype', 'sProperties') + '\n' + HR, `AddJsonKeyPropertiesFromSymbol := __FS_JW('symKeyProps', fbWriter, sKey, sDatatype, sProperties) <> 0;\nIF NOT AddJsonKeyPropertiesFromSymbol THEN hrErrorCode := -2147467259; END_IF`)}${method('GetJsonStringFromSymbol : STRING(255)', SYMBOL + '\n' + HR, `GetJsonStringFromSymbol := __FS_JS_S('json', sDatatype, pData);`)}${method('GetSizeJsonStringFromSymbol : UDINT', SYMBOL + '\n' + HR, `GetSizeJsonStringFromSymbol := __FS_JS('jsonSize', sDatatype, pData);`)}${method('CopyJsonStringFromSymbol : UDINT', SYMBOL + '\n' + cref('pDoc') + '\n' + input('nDoc : UDINT') + '\n' + HR, `CopyJsonStringFromSymbol := __FS_JS('copyJson', sDatatype, pData, ADR(pDoc), nDoc);`)}${method('GetJsonStringFromSymbolProperties : STRING(255)', cref('sDatatype', 'sProperties') + '\n' + HR, `GetJsonStringFromSymbolProperties := __FS_JS_S('props', sDatatype, sProperties);`)}${method('CopyJsonStringFromSymbolProperties : UDINT', cref('sDatatype', 'sProperties', 'pDoc') + '\n' + input('nDoc : UDINT') + '\n' + HR, `CopyJsonStringFromSymbolProperties := __FS_JS('copyProps', sDatatype, sProperties, ADR(pDoc), nDoc);`)}${method('SetSymbolFromJson : BOOL', cref('sJson', 'sDatatype') + '\n' + input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `SetSymbolFromJson := __FS_JS('set', sDatatype, pData, sJson) <> 0;\nIF NOT SetSymbolFromJson THEN hrErrorCode := -2147467259; END_IF`)}${method('GetDataTypeNameByAddress : STRING', input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `GetDataTypeNameByAddress := __FS_JS_S('typeName', '', pData);`)}${
+method('GetSymbolNameByAddress : STRING(255)', input('nData : UDINT', 'pData : PVOID') + '\n' + HR, `GetSymbolNameByAddress := __FS_JS_S('symName', '', pData);\nIF GetSymbolNameByAddress = '' THEN hrErrorCode := -2147467259; END_IF`)}${
+method('CopySymbolNameByAddress : UDINT', input('nData : UDINT', 'pData : PVOID') + '\nVAR_IN_OUT CONSTANT\n    sName : STRING;\nEND_VAR\n' + input('nName : UDINT') + '\n' + HR, `CopySymbolNameByAddress := __FS_JS('copySymName', '', pData, ADR(sName), nName);\nIF CopySymbolNameByAddress = 0 THEN hrErrorCode := -2147467259; END_IF`)}END_FUNCTION_BLOCK
 `

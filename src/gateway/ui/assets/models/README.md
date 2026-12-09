@@ -1,14 +1,26 @@
 # 3D models for the plant view
 
-`pump.glb` is the pump in the 3D view of the pump station, used for both pumps. It was generated
-with Meshy (image to 3D) from `art/raw/pump-ref.png`, a reference picture made by
-`tools/make_art.py pump-ref`. It was then remeshed in Meshy to 30,000 triangles, and its textures
-were shrunk to 1K JPEG with `tools/shrink_glb.mjs`.
+The equipment in the 3D view of the pump station. Each file is optional: without it the view
+draws that piece from simple shapes instead.
 
-To use another model, replace the file. The view expects the pump end of the model at +x with the
-suction nozzle pointing that way, and the discharge nozzle pointing up. It scales the model to
-1.9 m long, stands it on its base, and lays the pipes to the two nozzles, which it finds from the
-shape. Without the file the view falls back to built-in shapes.
+| File | What it is | What the view expects and does |
+| --- | --- | --- |
+| `vessel.glb` | The surge drum V-100 | Upright. Made 3.2 m tall and stood on the skid. The straight barrel between the two heads becomes see-through, with the liquid inside. |
+| `valve.glb` | The inlet shutdown valve SDV-100 | The pipe runs along x, a flange at each end, the actuator on top. Sized so that its bore matches the inlet pipe. Glows red while shut. |
+| `pump.glb` | The transfer pumps P-101A/B | Pump end at +x with the suction nozzle pointing that way, discharge nozzle pointing up. Made 1.9 m long. Used twice. |
+| `skid.glb` | The steel base | Flat. Stretched to the size of the station. The grating on top is drawn by the view. |
+| `support.glb` | The pipe supports | Upright, with the pipe running along z through the U-bolt at the top. Stretched to the height of each pipe. Used three times. |
 
-Keep it light: the file is fetched when someone opens the 3D view. A few tens of thousands of
-triangles and 1K textures are plenty at this size on screen.
+The view measures each model's shape to find where the pipes meet it: the two flanges of the
+valve, the suction and discharge nozzles of the pump. Two things are fixed numbers in
+`plant3d.ts` instead, and need a look when a model is replaced: where the vessel's barrel begins
+and ends, and where the pipe sits in the support.
+
+## How these were made
+
+Each model was generated from a reference picture (`tools/make_art.py vessel-ref`, `valve-ref`,
+`pump-ref`, `skid-ref`, `support-ref`; the pictures land in `art/raw/`), reduced to 10,000 to
+30,000 triangles, and then made lighter for the web with `tools/shrink_glb.mjs`, which shrinks
+the pictures inside the file to 512 or 1024 pixels.
+
+Keep them light: the files are fetched when someone opens the 3D view, about 6 MB in all.

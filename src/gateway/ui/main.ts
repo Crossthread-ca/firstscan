@@ -179,7 +179,7 @@ function processPage(): Page {
         // models are optional: whatever .glb files sit in assets/models are picked up at build time
         const found = import.meta.glob('./assets/models/*.glb', { eager: true, query: '?url', import: 'default' }) as Record<string, string>
         const model = (name: string) => Object.entries(found).find(([k]) => k.endsWith(`/${name}.glb`))?.[1]
-        const v = await mountPlant3d(stage, st, { onTrip: can('operator') ? trip : undefined, models: { pump: model('pump') } })
+        const v = await mountPlant3d(stage, st, { onTrip: can('operator') ? trip : undefined, models: { pump: model('pump'), valve: model('valve'), vessel: model('vessel'), skid: model('skid'), support: model('support') } })
         if (mine !== token) { v.destroy(); return }
         view = v
       } catch (e) {

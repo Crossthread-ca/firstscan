@@ -28,10 +28,11 @@ not part of this one) and run the tally scripts:
 scripts/fetch-corpus.sh
 npx tsx scripts/corpus-parse.ts corpus      # how many objects parse
 npx tsx scripts/corpus-compile.ts corpus    # compile whole projects, list the most common errors
+npx tsx scripts/corpus-missing.ts corpus    # the names projects use that FirstScan does not know
 ```
 
-The second script is the best guide to what to build next: it shows which missing features and
-library functions real code runs into most.
+The last two are the best guide to what to build next: they show which missing features and
+library blocks real code runs into most.
 
 ## Ground rules
 
@@ -42,14 +43,20 @@ library functions real code runs into most.
   `tests/examples.test.ts`.
 - **Messages are written for people.** An error says what is wrong and how to fix it, in plain words.
   "Cannot convert REAL to INT. Use REAL_TO_INT(…) to round it" is the standard to match.
-- **Library code is written in Structured Text** where possible (`src/engine/prelude.ts`), so it runs
-  through the same engine as everything else.
+- **Library code is written in Structured Text** where possible (`src/engine/prelude.ts`,
+  `src/engine/libs/`), so it runs through the same engine as everything else.
+- **Library blocks are our own.** Take the interface (names, order, types, defaults) from Beckhoff's
+  public documentation and write the rest yourself. No Beckhoff code or text goes into this
+  repository.
 - After changing an example, run `npx tsx scripts/make-samples.ts` to refresh `samples/`.
 
 ## Adding a library function
 
-Simple functions go in `src/engine/builtins.ts`. Function blocks go in `src/engine/prelude.ts` as
-Structured Text. Add a test that pins the behaviour, including the edge cases (zero, negative, overflow).
+The blocks nearly every program uses (timers, counters, string functions) are always there: simple
+functions in `src/engine/builtins.ts`, function blocks in `src/engine/prelude.ts` as Structured Text.
+Everything else goes in a library in `src/engine/libs/`, which is only compiled into the projects that
+use it; [docs/LIBRARIES.md](docs/LIBRARIES.md) says how. Add a test that pins the behaviour, including
+the edge cases (zero, negative, overflow), and add the block to the list in that document.
 
 ## Adding a machine
 

@@ -3,6 +3,7 @@
 
 import type { Arg, Loc } from './ast'
 import type { Compiler, Ctx, Val } from './compiler'
+import { NATIVES } from './libs/natives'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
@@ -343,6 +344,8 @@ const DEFS: Record<string, Def> = {
   __delete: unsupported('__DELETE', 'Dynamic memory is not simulated'),
 }
 DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
+// the native parts of the libraries in ./libs
+Object.assign(DEFS, NATIVES)
 
 const CONV_SRC = new Set(Object.keys(ELEMENTARY))
 function convTarget(name: string): Type | null {

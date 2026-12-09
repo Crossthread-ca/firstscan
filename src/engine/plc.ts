@@ -2,7 +2,7 @@
 
 import type { Diagnostic, VarSection } from './ast'
 import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
-import { Ref, wrapFor, type Obj, type PouInfo, type Type, type VarInfo } from './types'
+import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
 export interface LogEntry { cycle: number; timeMs: number; level: 'hint' | 'warn' | 'error'; msg: string }
@@ -24,7 +24,13 @@ export interface Sym {
 
 export interface IoPoint { name: string; key: string; path: string; dir: 'in' | 'out'; type: Type; sym: Sym; at: string; comment?: string }
 
-export interface PlcOptions { cycleMs?: number }
+export interface PlcOptions {
+  cycleMs?: number
+  /** What the PLC's calendar clock shows when it starts: milliseconds since 1970 (UTC). Default: now. */
+  startTime?: number
+  /** Local time minus UTC in minutes, for the blocks that give local time. Default: this computer's. */
+  utcOffsetMinutes?: number
+}
 
 const MAX_ARRAY_CHILDREN = 2000
 const BUDGET_PER_SCAN = 3_000_000
@@ -44,6 +50,7 @@ export class Plc {
   io: IoPoint[] = []
   probes: InlineProbe[] = []
   private taskInfo: Obj | null = null
+  private preScan: Callable[] = []
   private roots: Sym[] | null = null
 
   constructor(files: SourceFile[], opts: PlcOptions = {}) {
@@ -51,6 +58,8 @@ export class Plc {
     this.cycleMs = opts.cycleMs ?? 10
     const c = new Compiler()
     this.c = c
+    c.R.epochMs = opts.startTime ?? Date.now()
+    c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
     try {
       c.compile(files)
     } catch (e) {
@@ -76,7 +85,14 @@ export class Plc {
       }
     }
     const lib = c.diags.find(d => d.file < sys && d.severity === 'error')
-    if (lib) c.diags.push({ severity: 'error', msg: `The built-in library failed to compile (line ${lib.line}: ${lib.msg}). This is a bug in FirstScan`, file: sys, pos: 0, end: 1, line: 1, col: 1 })
+    if (lib) {
+      // a project that has its own TIMESTRUCT, say, takes that name away from the library, which may then not fit
+      const own = [...new Set(c.replaced)]
+      const msg = own.length
+        ? `This project declares ${own.slice(0, 4).map(n => `"${n}"`).join(', ')}${own.length > 4 ? ' and more' : ''}, which the built-in library ${c.files[lib.file].name} also declares, and the library does not work with the project's version (${lib.msg}). Give yours another name`
+        : `The built-in library failed to compile (${c.files[lib.file].name}, line ${lib.line}: ${lib.msg}). This is a bug in FirstScan`
+      c.diags.push({ severity: 'error', msg, file: sys, pos: 0, end: 1, line: 1, col: 1 })
+    }
     this.diags = c.diags.filter(d => d.file >= sys).map(d => ({ ...d, file: d.file - sys }))
       .sort((a, b) => a.file - b.file || a.pos - b.pos)
     this.ok = !c.diags.some(d => d.severity === 'error')
@@ -90,6 +106,8 @@ export class Plc {
   private afterInit() {
     const sysGvl = this.c.gvls.find(g => g.system && g.byName.has('_taskinfo'))
     this.taskInfo = sysGvl ? sysGvl.store._taskinfo[0] : null
+    // what the libraries want done at the start of every scan (the motion library moves its axes there)
+    this.preScan = [...this.c.funcs.values()].filter(f => f.system && f.name.startsWith('__fs_prescan') && f.fn?.body).map(f => f.fn!)
     this.roots = null
     this.writeTaskInfo()
   }
@@ -142,6 +160,7 @@ export class Plc {
     R.depth = 0
     this.writeTaskInfo()
     try {
+      for (const f of this.preScan) this.c.invoke(f, {}, {})
       for (const p of this.entry) {
         R.pou = p.raw
         p.body!({ self: p.inst!, loc: {} })
@@ -297,11 +316,15 @@ export class Plc {
     this.cycle = old.cycle
     this.timeMs = old.timeMs
     this.log = old.log
+    this.c.R.epochMs = old.c.R.epochMs
+    this.c.R.tzMin = old.c.R.tzMin
     const oldGvls = new Map<string, Gvl>(old.c.gvls.map(g => [g.name, g]))
     for (const g of this.c.gvls) {
       const og = oldGvls.get(g.name)
       if (!og) continue
-      this.adoptVars(g.vars, g.store, og.vars, og.store, g.raw, stats, old)
+      // a library's own bookkeeping (which axes exist, which test suites) is rebuilt, not carried over
+      const vars = g.system ? g.vars.filter(v => !v.name.startsWith('__')) : g.vars
+      this.adoptVars(vars, g.store, og.vars, og.store, g.raw, stats, old)
     }
     for (const p of this.c.pous.values()) {
       if (p.kind !== 'program') continue

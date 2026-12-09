@@ -155,6 +155,17 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 - `TON`, `TOF`, `TP`, `R_TRIG`, `F_TRIG`, `CTU`, `CTD`, `CTUD`, `SR`, `RS` and their `LTIME` variants
 - The standard maths, selection, bit-shift, string and conversion functions
 - `ADSLOGSTR`, `_TaskInfo`, `TIME()`
+- Its own versions of everyday blocks from Beckhoff's libraries, with the same names, inputs and
+  outputs ([the full list](docs/LIBRARIES.md)):
+  - Tc2_Utilities and Tc2_System: `FB_FormatString`, date and time (`FB_LocalSystemTime`, `NT_GetTime`,
+    `RTC`, `TIMESTRUCT` and the conversions), `FB_StringRingBuffer`, `FB_BasicPID`, hexadecimal and
+    binary text, Tc2_Math
+  - Tc2_MC2: motion on a simulated axis. `MC_Power`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
+    `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog` and the reading blocks move an `AXIS_REF` with a
+    trapezoidal profile, without a drive or the NC
+
+![Motion in the playground: an axis moving there and back, position and velocity in the scope](docs/motion.png)
+
 - A TcUnit-compatible test library: `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`,
   `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`
 
@@ -162,14 +173,18 @@ Not supported yet:
 
 - Ladder, function block diagram, SFC and CFC (such objects are read, their bodies left empty)
 - Raw memory: `MEMCPY`, pointer arithmetic, a `UNION` that overlays its members
-- Beckhoff libraries beyond the basics of Tc2_Standard and Tc2_System: no motion, no fieldbus, no ADS
+- The Beckhoff libraries for communication and fieldbus: TCP/IP, MQTT, JSON, the event logger, EtherCAT
+  diagnostics, Modbus, files and the ADS blocks. The message for an unknown block says which library
+  it belongs to
+- In motion: coupling and cams, jerk-limited and blended moves, following error
 - `ARRAY[*]`, `ANY`, several tasks
 - 64-bit whole numbers are exact only up to 2^53
 
 Measured against real code: the parser accepts 1,851 of the 1,857 Structured Text objects in ten public
 TwinCAT projects (Beckhoff's sample repositories, TcUnit, TcOpen). Whole projects mostly fail to compile
-for one reason: they use Beckhoff libraries FirstScan does not have. Code that is your own logic
-(sequences, state machines, calculations) is where it works today.
+for one reason: they use libraries FirstScan does not have, in these projects mainly TCP/IP, MQTT, JSON,
+building automation and the TcOpen framework. Code that is your own logic (sequences, state machines,
+calculations, motion with the standard blocks) is where it works today.
 
 Two deliberate differences from a real controller:
 
@@ -185,7 +200,7 @@ replacement for testing on the real controller before a machine moves.
 
 | Path | What it is |
 | --- | --- |
-| `src/engine/` | Lexer, parser, type checker and compiler (to JavaScript closures), the runtime, the built-in libraries (written in Structured Text, see `prelude.ts`), the TwinCAT file reader and writer. No browser needed. |
+| `src/engine/` | Lexer, parser, type checker and compiler (to JavaScript closures), the runtime, the built-in libraries (written in Structured Text, see `prelude.ts` and `libs/`), the TwinCAT file reader and writer. No browser needed. |
 | `src/cli/` | The `firstscan` command. |
 | `src/gateway/` | The gateway: `core.ts` (devices, tags, history, alarms, roles; runs in Node and in the browser), `server.ts` (sign-in, live updates, storage), `ads/` (the ADS protocol: client, server, and the memory image of a simulated PLC), `ui/` (the web interface). |
 | `src/scenes/` | The virtual machines: a model with the physics, testable without a browser, and an SVG view. |
@@ -195,8 +210,10 @@ replacement for testing on the real controller before a machine moves.
 
 ## Roadmap
 
-- More of the Beckhoff libraries: Tc2_System, Tc2_Utilities, Tc2_Math
-- Simulated motion: Tc2_MC2 function blocks driving virtual axes
+- More libraries: the controller toolbox, JSON, MQTT against a built-in broker, the event logger feeding
+  the gateway's alarms, files
+- Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
+- Library projects: compiling a project together with the library projects it refers to
 - `ARRAY[*]` and the array asserts of TcUnit
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
   instead of polling

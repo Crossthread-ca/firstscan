@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
-  <POU Name="F_Clamp" Id="{f1257ca4-0000-4000-8000-000000000022}" SpecialFunc="None">
+  <POU Name="F_Clamp" Id="{f1257ca4-0000-4000-8000-000000000024}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION F_Clamp : INT
 VAR_INPUT
     nValue : INT;

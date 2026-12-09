@@ -4,6 +4,7 @@ import type { Diagnostic, VarSection } from './ast'
 import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
 import { brokerOf, moveBroker, useBroker, type Broker } from './libs/mqtt'
 import { netOf, useNet, type Net } from './libs/tcpip'
+import { busOf, moveBus, type EtherCatBus } from './libs/ethercat'
 import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
@@ -152,6 +153,9 @@ export class Plc {
   /** The simulated network: connect to what the program listens on, or listen for it to connect. */
   get net(): Net { return netOf(this.c) }
 
+  /** The simulated EtherCAT bus: describe its slaves, change their state, give them parameters to read. */
+  get ethercat(): EtherCatBus { return busOf(this.c) }
+
   /** Cold start: every variable back to its start value, clock at zero. */
   reset() {
     if (!this.ok) return
@@ -161,6 +165,7 @@ export class Plc {
     this.log = []
     brokerOf(this.c).clear()
     netOf(this.c).closeAll(this.c)
+    busOf(this.c).restart()
     try { this.c.initStorage() } catch (e) { this.setFault(e) }
     this.afterInit()
     // symbol accessors read through the instances, which were rebuilt
@@ -356,6 +361,7 @@ export class Plc {
     this.c.R.epochMs = old.c.R.epochMs
     this.c.R.tzMin = old.c.R.tzMin
     moveBroker(old.c, this.c)
+    moveBus(old.c, this.c)
     useNet(this.c, netOf(old.c))
     netOf(this.c).reown(old.c, this.c)
     this.moved = new Map()

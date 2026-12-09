@@ -304,6 +304,22 @@ VAR_GLOBAL
     _TaskInfo : ARRAY[1..1] OF PlcTaskSystemInfo;
 END_VAR
 
+// One character from its code, and back.
+FUNCTION F_ToCHR : STRING
+VAR_INPUT
+    c : BYTE;
+END_VAR
+F_ToCHR := ' ';
+F_ToCHR[0] := c;
+END_FUNCTION
+
+FUNCTION F_ToASC : BYTE
+VAR_INPUT
+    str : STRING;
+END_VAR
+F_ToASC := str[0];
+END_FUNCTION
+
 // The version a library carries, in the constant TwinCAT generates for it: stLibVersion_<library>.
 TYPE ST_LibVersion :
 STRUCT

@@ -1795,3 +1795,75 @@ END_FUNCTION_BLOCK
     expect([v(plc, 'MAIN.okH'), v(plc, 'MAIN.nHex'), v(plc, 'MAIN.hexBuf').slice(0, 2), v(plc, 'MAIN.tooSmall')]).toEqual([true, 2, [10, 255], true])
   })
 })
+
+describe('EtherCAT: states and parameters on a simulated bus', () => {
+  const ASK = prog(`get : FB_EcGetSlaveState; set : FB_EcSetSlaveState; master : FB_EcGetMasterState; count : FB_EcGetSlaveCount; all : FB_EcGetAllSlaveStates; conf : FB_EcGetConfSlaves; id : FB_EcGetSlaveIdentity;
+    states : ARRAY[0..EC_MAX_SLAVES] OF ST_EcSlaveState; info : ARRAY[0..EC_MAX_SLAVES] OF ST_EcSlaveConfigData;
+    n : INT; bOk, bBeckhoff : BOOL; nReq : WORD := EC_DEVICE_STATE_PREOP; nAddr : UINT := 1002; go : BOOL; nErr : UDINT; sName : STRING(31); nState0, nState1 : BYTE;`, `
+    n := n + 1;
+    get(nSlaveAddr := nAddr, bExecute := n MOD 4 = 1);
+    IF NOT get.bBusy THEN bOk := NOT get.bError AND get.state.deviceState = EC_DEVICE_STATE_OP AND get.state.linkState = EC_LINK_STATE_OK; nErr := get.nErrId; END_IF
+    set(nSlaveAddr := nAddr, reqState := nReq, bExecute := go);
+    master(bExecute := TRUE); count(bExecute := n MOD 4 = 1);
+    all(pStateBuf := ADR(states), cbBufLen := SIZEOF(states), bExecute := n MOD 4 = 1);
+    conf(pArrEcConfSlaveInfo := ADR(info), cbBufLen := SIZEOF(info), bExecute := n MOD 4 = 1);
+    id(nSlaveAddr := 1001, bExecute := n MOD 4 = 1); bBeckhoff := F_CheckVendorId(id.identity);
+    sName := info[1].sName; nState0 := states[0].deviceState; nState1 := states[1].deviceState;`)
+
+  it('finds a bus that runs, and follows what happens to a slave', () => {
+    const plc = start(ASK)
+    plc.ethercat.slave(1001, { name: 'EK1100 coupler', type: 'EK1100', productCode: 0x044c2c52 })
+    plc.ethercat.slave(1002, { name: 'EL3064 analogue in', type: 'EL3064', vendorId: 2 })
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.bOk'), v(plc, 'MAIN.master.state'), v(plc, 'MAIN.count.nSlaves'), v(plc, 'MAIN.all.nSlaves'), v(plc, 'MAIN.conf.nSlaves')]).toEqual([true, 8, 2, 2, 2])
+    expect([v(plc, 'MAIN.sName'), v(plc, 'MAIN.nState0'), v(plc, 'MAIN.nState1'), v(plc, 'MAIN.bBeckhoff'), v(plc, 'MAIN.id.identity.productCode')]).toEqual(['EL3064 analogue in', 8, 8, true, 0x044c2c52])
+    // a cable is pulled
+    plc.ethercat.slave(1002, { state: 1, link: 1 })
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.bOk'), v(plc, 'MAIN.get.state.deviceState'), v(plc, 'MAIN.get.state.linkState'), v(plc, 'MAIN.nState1')]).toEqual([false, 1, 1, 1])
+    // and plugged back in; the program then asks for PREOP itself
+    plc.ethercat.slave(1002, { state: 8, link: 0 })
+    set(plc, 'MAIN.go', true)
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.set.currState.deviceState'), v(plc, 'MAIN.get.state.deviceState'), v(plc, 'MAIN.bOk')]).toEqual([2, 2, false])
+    plc.reset()
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect(v(plc, 'MAIN.bOk')).toBe(true)                         // a cold start brings the bus up again
+  })
+
+  it('takes a slave nobody described to be there, unless told otherwise', () => {
+    const assumed = start(ASK)
+    for (let i = 0; i < 6; i++) assumed.scan()
+    expect([v(assumed, 'MAIN.bOk'), v(assumed, 'MAIN.nErr')]).toEqual([true, 0])
+    const strict = start(ASK)
+    strict.ethercat.assumePresent = false
+    for (let i = 0; i < 6; i++) strict.scan()
+    expect([v(strict, 'MAIN.bOk'), v(strict, 'MAIN.get.bError'), v(strict, 'MAIN.nErr')]).toEqual([false, true, 0x70c])
+  })
+
+  it('reads and writes parameters of a slave', () => {
+    const plc = start(prog(`rd, missing : FB_EcCoeSdoRead; wr : FB_EcCoeSdoWrite; back : FB_EcCoeSdoReadEx; n : INT; nVendor : UDINT; nFilter : UINT := 500; nBack : UINT; small : BYTE; tooSmall : FB_EcCoeSdoRead;`, `
+      n := n + 1;
+      rd(nSlaveAddr := 1002, nIndex := 16#1018, nSubIndex := 1, pDstBuf := ADR(nVendor), cbBufLen := SIZEOF(nVendor), bExecute := TRUE);
+      missing(nSlaveAddr := 1002, nIndex := 16#9999, nSubIndex := 0, pDstBuf := ADR(nVendor), cbBufLen := SIZEOF(nVendor), bExecute := n > 4);
+      tooSmall(nSlaveAddr := 1002, nIndex := 16#1018, nSubIndex := 1, pDstBuf := ADR(small), cbBufLen := SIZEOF(small), bExecute := n > 4);
+      wr(nSlaveAddr := 1002, nIndex := 16#8000, nSubIndex := 16#15, pSrcBuf := ADR(nFilter), cbBufLen := SIZEOF(nFilter), bExecute := n > 2);
+      back(nSlaveAddr := 1002, nIndex := 16#8000, nSubIndex := 16#15, pDstBuf := ADR(nBack), cbBufLen := SIZEOF(nBack), bExecute := n > 5, bCompleteAccess := FALSE);`))
+    plc.ethercat.object(1002, 0x1018, 1, [2, 0, 0, 0])
+    for (let i = 0; i < 9; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.nVendor'), v(plc, 'MAIN.rd.cbRead'), v(plc, 'MAIN.rd.bError')]).toEqual([2, 4, false])
+    expect([v(plc, 'MAIN.missing.bError'), v(plc, 'MAIN.missing.nErrId'), v(plc, 'MAIN.tooSmall.nErrId')]).toEqual([true, 0x70c, 0x705])
+    expect([v(plc, 'MAIN.wr.bError'), v(plc, 'MAIN.nBack'), v(plc, 'MAIN.back.cbRead')]).toEqual([false, 500, 2])
+    expect(plc.ethercat.read(1002, 0x8000, 0x15)).toEqual([0xf4, 0x01])
+  })
+
+  it('has the small helpers: one character from its code, an address as bytes', () => {
+    const plc = good(prog(`s : STRING; c : BYTE; a : AMSADDR; id : T_AmsNetId; none : STRING := 'x';`, `
+      s := CONCAT(F_ToCHR(72), F_ToCHR(105)); c := F_ToASC('A'); none := F_ToCHR(0);
+      a.netId[0] := 5; a.netId[1] := 39; a.netId[2] := 16; a.netId[3] := 2; a.netId[4] := 1; a.netId[5] := 1; a.port := 1001;
+      id := F_CreateAmsNetId(nIds := a.netId);`))
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.c'), v(plc, 'MAIN.none'), v(plc, 'MAIN.id')]).toEqual(['Hi', 65, '', '5.39.16.2.1.1'])
+  })
+})

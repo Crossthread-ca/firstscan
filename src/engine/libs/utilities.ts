@@ -61,6 +61,14 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+// The same address as a structure of bytes, as an I/O device gives it (its "AdsAddr").
+TYPE AMSADDR :
+STRUCT
+    netId : T_AmsNetIdArr;
+    port : WORD;
+END_STRUCT
+END_TYPE
+
 TYPE ST_AmsAddr :
 STRUCT
     netId : T_AmsNetIdArr;

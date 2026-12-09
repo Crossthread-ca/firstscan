@@ -52,7 +52,9 @@ Time is simulated, so a test that waits ten seconds for a timer finishes in mill
 A project that uses libraries which are projects themselves (your own, or open-source ones such as
 [TcOpen](https://github.com/TcOpenGroup/TcOpen)) is compiled together with them: the command reads the
 library references in the `.plcproj` and finds those projects in the same repository.
-[More about that](docs/LIBRARIES.md#library-projects).
+[More about that](docs/LIBRARIES.md#library-projects). It also reads the event classes of the TwinCAT
+project (from the `.tsproj` and `.tmc` files), so code that sends `TC_EVENTS.<class>.<event>` compiles
+and its messages come with their texts.
 
 ## Gateway
 
@@ -158,7 +160,7 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 - Structs, enums, arrays, strings, pointers, references, `VAR_IN_OUT`
 - Memory as bytes, laid out as TwinCAT lays it out: `MEMCPY`, `MEMSET`, `MEMCMP`, pointers that step
   through an array or through the bytes of one variable, `__NEW` and `__DELETE`
-- `ANY` inputs, `__VARINFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`
+- `ANY` inputs, `ARRAY[*]`, `__VARINFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`
 - Whole numbers that wrap at their real width; `REAL` at single precision
 - `TON`, `TOF`, `TP`, `R_TRIG`, `F_TRIG`, `CTU`, `CTD`, `CTUD`, `SR`, `RS` and their `LTIME` variants
 - The standard maths, selection, bit-shift, string and conversion functions
@@ -171,11 +173,17 @@ or add them to a TwinCAT project with *Add > Existing Item*.
   - Tc2_MC2: motion on a simulated axis. `MC_Power`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
     `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog` and the reading blocks move an `AXIS_REF` with a
     trapezoidal profile, without a drive or the NC
-  - Tc3_JsonXml: JSON. `FB_JsonSaxWriter`, `FB_JsonDomParser`, and `FB_JsonReadWriteDataType`, which
-    turns a structure into JSON and back
-  - Tc3_IotBase: MQTT. `FB_IotMqttClient` with its message queue, against a broker inside the
-    simulated PLC, so a program can publish and subscribe with no network
-  - Tc2_TcpIp: TCP and UDP sockets on a simulated network that two PLCs, or a test, can share
+  - Tc3_JsonXml: JSON and XML. `FB_JsonSaxWriter`, `FB_JsonSaxReader`, `FB_JsonDomParser`,
+    `FB_JsonReadWriteDataType` (a structure as JSON and back) and `FB_XmlDomParser`
+  - Tc3_IotBase: MQTT 3 and MQTT 5. `FB_IotMqttClient` and `FB_IotMqtt5Client` with their message
+    queues, against a broker inside the simulated PLC, so a program can publish and subscribe, ask
+    and answer, with no network
+  - Tc2_TcpIp: TCP and UDP sockets, also with TLS, on a simulated network that two PLCs, or a test,
+    can share
+  - Tc2_EtherCAT: slave and master states and CoE parameters on a simulated bus. It runs by default;
+    a test can pull a cable and see what the program does
+  - Tc3_EventLogger: messages and alarms (`FB_TcMessage`, `FB_TcAlarm`, `FB_TcEventLogger`),
+    listeners and filters, with an event log for every simulated PLC
 - Library projects: a project is compiled together with the library projects it refers to, each
   under its own namespace
 
@@ -188,19 +196,23 @@ Not supported yet:
 
 - Ladder, function block diagram, SFC and CFC (such objects are read, their bodies left empty)
 - A `UNION` that overlays its members (they are kept separate), turning a number into a pointer
-- Real connections: the MQTT broker and the network of the socket blocks are simulated inside the PLC
-- The event logger, XML, MQTT 5, TLS sockets, EtherCAT diagnostics, the drive library, Modbus, files
-  and the ADS blocks. The message for an unknown block says which library it belongs to
-- In motion: coupling and cams, jerk-limited and blended moves, following error
-- `ARRAY[*]`, several tasks
+- Real connections: the MQTT broker, the network of the socket blocks, the EtherCAT bus and the event
+  logger are simulated inside the PLC. With TLS nothing is encrypted and no certificate is read
+- The controller toolbox, the drive library, building automation, Modbus, files and the ADS blocks.
+  The message for an unknown block says which library it belongs to
+- In motion: coupling and cams, jerk-limited and blended moves, following error, reading parameters,
+  modulo moves, torque control
+- Several tasks
 - 64-bit whole numbers are exact only up to 2^53
 
 Measured against real code: ten public repositories (Beckhoff's samples, TcUnit, TcOpen) hold 97 PLC
-projects. 52 of them compile without an error, and the 48 of those that have a program all run 300
-cycles without a fault. Among them are Beckhoff's JSON, MQTT and TCP/IP samples (the TCP client and
-server samples talk to each other on the simulated network) and 23 of the 42 projects of the TcOpen
-framework that build on its library projects. The other 45 mostly need what the list above names: the
-event logger, MQTT 5, TLS, EtherCAT and drive blocks, building automation. `scripts/corpus-compile.ts`
+projects. 68 of them compile without an error, and the 63 of those that have a program all run 300
+cycles without a fault. Among them are Beckhoff's samples for JSON and XML, MQTT 3 and 5, TCP/IP with
+and without TLS, and the event logger, compiled as they are. Those that come in pairs were run
+against each other: the TCP client and server exchange their messages, the MQTT 5 request gets its
+response, the event listener hears what the publisher sends. 24 of the 42 projects of the TcOpen framework that build on its library
+projects compile too. The other 29 mostly need the drive and torque blocks of motion, building
+automation, OPC UA, or event classes that are not in their repository. `scripts/corpus-compile.ts`
 repeats the measurement.
 
 Two deliberate differences from a real controller:
@@ -227,12 +239,13 @@ replacement for testing on the real controller before a machine moves.
 
 ## Roadmap
 
-- More libraries: the event logger feeding the gateway's alarms, the controller toolbox, XML, files
-- The simulated MQTT broker and network shown in the playground and the gateway, and a bridge from them
-  to a real broker and real sockets
+- The event log of a simulated PLC as alarms in the gateway
+- More libraries: the controller toolbox, motion parameters and torque, files
+- The simulated MQTT broker, network and EtherCAT bus shown in the playground and the gateway, and a
+  bridge from the broker and the network to real ones
 - Library projects in the playground, not only on the command line
 - Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
-- `ARRAY[*]`, a `UNION` that overlays its members, the array asserts of TcUnit
+- A `UNION` that overlays its members, the array asserts of TcUnit
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
   instead of polling
 - Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy

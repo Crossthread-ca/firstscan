@@ -1917,6 +1917,8 @@ describe('the event logger: Tc3_EventLogger', () => {
       ['message', 'PumpEvents', 'Started', 1, 1, 'Station A/P-101', 'Pump P-101 started at 62.5 %'],
       ['message', 'Other', 'Note', 9, 0, 'MAIN.fbPlain', 'A note'],
     ])
+    // the events are also in the PLC's messages, next to what ADSLOGSTR writes
+    expect(plc.log.map(l => [l.level, l.msg])).toEqual([['hint', 'Info: Pump P-101 started at 62.5 %  (Station A/P-101)'], ['hint', 'Verbose: A note  (MAIN.fbPlain)']])
     expect(heard[0].args).toEqual(['P-101', 62.5])
     expect(heard[0].json).toBe('{"shift":"night"}')
     expect(heard[0].time).toBe(OPTS.startTime)

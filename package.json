@@ -1,6 +1,6 @@
 {
   "name": "firstscan",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Run, check and test TwinCAT-style Structured Text without a PLC, and watch it from a gateway with live tags, trends and alarms.",
   "scripts": {

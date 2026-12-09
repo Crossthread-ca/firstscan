@@ -238,7 +238,8 @@ export function cli(argv: string[], out: Out): number {
       const libErrors = plc.diags.filter(d => inLibrary(d) && d.severity === 'error')
       // and what is wrong in parts of a library that the project does not use: that does not stop it
       const notUsed = plc.unused.filter(d => d.severity === 'error')
-      const ownFiles = p.files.filter(f => !f.library).length
+      // the project's own objects: not those of libraries, and not what was written for it (TC_EVENTS)
+      const ownFiles = p.files.filter(f => !f.library && !f.readOnly).length
       const res: any = {
         project: p.name, files: ownFiles,
         errors: errors.length, warnings: warnings.length,

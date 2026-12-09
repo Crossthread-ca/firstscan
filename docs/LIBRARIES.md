@@ -30,7 +30,9 @@ matter: FirstScan compiles them together with your project. See [Library project
 | Messages | `ADSLOGSTR`, `ADSLOGDINT`, `ADSLOGLREAL` (they go to the Messages list) |
 | Time stamps | `F_GetSystemTime`, `FILETIME64_TO_DT`, `DT_TO_FILETIME64`, `F_GetActualDcTime64`, `F_GetCurDcTaskTime64` |
 | Memory | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP`, `ADR`, `SIZEOF`, `__NEW`, `__DELETE` (see [Memory and pointers](#memory-and-pointers)) |
-| What the compiler brings | `ANY` inputs with `__SYSTEM.TYPE_CLASS` (also as `IBaseLibrary.TypeClass`), `ANY_TO_<type>`, `__VARINFO` and `__SYSTEM.VAR_INFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`, `__SYSTEM.IQueryInterface` |
+| What the compiler brings | `ANY` inputs with `__SYSTEM.TYPE_CLASS` (also as `IBaseLibrary.TypeClass`), `ANY_TO_<type>`, `ARRAY[*]` with `LOWER_BOUND` and `UPPER_BOUND`, `__VARINFO` and `__SYSTEM.VAR_INFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`, `__SYSTEM.IQueryInterface`, `NULL` |
+| TwinCAT objects | `ITcUnknown`, `GUID`, `IID`, `CLSID` (the three methods of `ITcUnknown` are there to be implemented; nothing is counted or looked up) |
+| Characters | `F_ToCHR`, `F_ToASC` |
 | Library versions | `ST_LibVersion`, `F_CmpLibVersion` |
 | Types and constants | `T_MaxString`, `T_AmsNetId`, `T_AmsPort`, `T_IPv4Addr`, `T_FILETIME64`, `T_DCTIME64`, `PVOID`, `HRESULT`, `S_OK`, `S_FALSE`, `E_FAIL` and the other common results, `PI`, `DEFAULT_ADS_TIMEOUT`, `ADSLOG_MSGTYPE_…` |
 
@@ -49,7 +51,7 @@ matter: FirstScan compiles them together with your project. See [Library project
 | Control | `FB_BasicPID` |
 | Measuring | `PROFILER` |
 | Numbers | `BCD_TO_DEC`, `DEC_TO_BCD`, `HOST_TO_BE16`, `HOST_TO_BE32`, `BE16_TO_HOST`, `BE32_TO_HOST`, `DEG_TO_RAD`, `RAD_TO_DEG` |
-| Addresses | `F_CreateAmsNetId`, `F_ScanAmsNetIds`, `F_CreateIPv4Addr`, `F_ScanIPv4AddrIds`, `FB_GetLocalAmsNetId` |
+| Addresses | `F_CreateAmsNetId`, `F_ScanAmsNetIds`, `F_CreateIPv4Addr`, `F_ScanIPv4AddrIds`, `FB_GetLocalAmsNetId`, `AMSADDR` |
 | Results | `SUCCEEDED`, `FAILED` |
 | Types | `TIMESTRUCT`, `T_FILETIME`, `OTSTRUCT`, `PROFILERSTRUCT`, `ST_AmsAddr`, `T_AmsNetIdArr`, `T_IPv4AddrArr`, `E_TimeZoneID` |
 
@@ -121,20 +123,36 @@ What the simulated axis is, and is not:
 Not there: coupling and cams (`MC_GearIn`, `MC_CamIn` …), `MC_MoveModulo`, `MC_TouchProbe`,
 superposition, reading and writing NC parameters, software limits.
 
-## Tc3_JsonXml: JSON
+## Tc3_JsonXml: JSON and XML
 
 | | |
 | --- | --- |
 | Writing | `FB_JsonSaxWriter` and `FB_JsonSaxPrettyWriter`: `StartObject`, `AddKey`, `AddKeyNumber`, `AddKeyString`, `AddDint`, `AddLreal`, `AddBool`, `AddDateTime`, `AddBase64`, `AddRawObject`, `GetDocument`, `CopyDocument`, `ResetDocument` and the rest of the documented methods |
 | Reading and changing | `FB_JsonDomParser` and `FB_JsonDynDomParser`: `ParseDocument`, `FindMember`, `FindMemberPath`, `HasMember`, `GetArraySize`, `GetArrayValueByIdx`, the member and array iterators, every `Is…`, `Get…`, `Set…`, `Add…Member` and `Pushback…Value`, `RemoveMemberByName`, `GetJson`, `CopyJson` |
 | A structure as JSON | `FB_JsonReadWriteDataType`: `AddJsonValueFromSymbol`, `AddJsonKeyValueFromSymbol`, `AddJsonKeyPropertiesFromSymbol`, `GetJsonStringFromSymbol`, `CopyJsonStringFromSymbol`, `SetSymbolFromJson`, `GetDataTypeNameByAddress`, `GetSymbolNameByAddress`, `CopySymbolNameByAddress` |
+| Reading piece by piece | `FB_JsonSaxReader`: `Parse` calls an `ITcJsonSaxHandler` for every piece of a document (`OnStartObject`, `OnKey`, `OnString`, `OnDint`, `OnUdint`, `OnLreal` …); `DecodeBase64`, `DecodeHexBinary`, `DecodeDateTime`, `DecodeDcTime`, `DecodeFileTime` and the `Is…` checks |
+| XML | `FB_XmlDomParser` with all 95 documented methods: `ParseDocument`, `GetDocumentNode`, `GetRootNode`, `ChildByName`, `ChildByAttribute`, `FirstNodeByPath`, the iterators (`Begin`, `Children`, `ChildrenByName`, `Attributes`, `Next`, `IsEnd`, `Node`), `NodeText`, `NodeAs…`, `Attribute`, `AttributeAs…`, `AppendNode`, `AppendChild`, `AppendChildAs…`, `AppendAttribute`, `AppendAttributeAs…`, `Insert…`, `Set…`, `AppendCopy`, `RemoveChild`, `CopyDocument`, `CopyNodeXml` |
 
 The two samples in Beckhoff's manual produce the output the manual shows. A structure is written by
 its type: members in declaration order, `REAL` at single precision, dates as ISO 8601 text, arrays as
 JSON arrays, and the `Unit` and `DisplayName` attributes of a member as its properties.
 
-Not there: `FB_JsonSaxReader`, everything for XML (`FB_XmlDomParser`), `GetJsonFromSymbol`, and
-loading or saving a document as a file (those two methods always report failure).
+How these behave:
+
+- **The JSON reader** tells the handler a whole number without a sign as `OnUdint` (or `OnUlint`
+  when it needs 64 bits) and one below zero as `OnDint` (or `OnLint`), as Beckhoff's sample expects.
+  A handler method that does not return `S_OK` stops the reading.
+- **The XML reader** takes elements, attributes, text, CDATA and the usual entities, and passes over
+  comments, the XML declaration and a DOCTYPE. Text that is not well-formed gives no document (0).
+- **The XML writer** writes without line breaks or indentation, and an element without content as
+  `<Name />`. Beckhoff's manual does not show what the original writes, so compare before relying
+  on the exact text. Numbers are written with the digits the original's underlying library uses:
+  17 for `LREAL`, so `0.1` is `0.10000000000000001`.
+- A node, an attribute and an iterator are handles that mean something only to the block that gave
+  them out; 0 is none.
+
+Not there: `ParseValues` with `ITcJsonSaxValues`, `GetJsonFromSymbol`, and loading or saving a
+document as a file (those methods always report failure).
 
 ## Tc3_IotBase: MQTT against a broker inside the PLC
 
@@ -162,8 +180,26 @@ plc.mqtt.publish('plant/TK-202/reading', '{"fLevel":12.5}')   // something for i
 
 What it is not: a connection is always there at once and never drops, so the last will is never
 sent and the reconnect settings do nothing; quality of service is kept with a message but every
-message arrives exactly once anyway; TLS settings are accepted and ignored. MQTT 5
-(`FB_IotMqtt5Client`) is not there.
+message arrives exactly once anyway; TLS settings are accepted and ignored.
+
+**MQTT 5** is there too: `FB_IotMqtt5Client` (`Execute`, `Publish`, `Subscribe`, `Unsubscribe`,
+`Request`, `Response`) with its built-in `fbMessageQueue`, `fbConnAckProps` and `fbDisconnectProps`,
+`FB_IotMqtt5Message` (`GetUserPropertyByIdx`, `GetUserPropertyValueByName`, `GetCorrelationData`,
+`GetResponseTopic`, `GetSubIds`, `sContentType` …), and the property blocks
+`FB_IotMqtt5PublishProperties`, `FB_IotMqtt5SubscribeProperties`, `FB_IotMqtt5UnsubscribeProperties`
+and `FB_IotMqtt5UserProperties`. The broker carries user properties, the content type, the response
+topic with its correlation data and subscription identifiers, keeps a client from getting its own
+messages back when it asks for that (`bNoLocal`), and sends retained messages on subscribing as
+`nRetainHandling` says. Beckhoff's five MQTT 5 samples run as they are; the request and the
+response sample talk to each other when the two PLCs are given the same broker:
+
+```ts
+const mqtt = new Broker()                                 // from src/engine/libs/mqtt
+const asker = new Plc(requestFiles, { mqtt }), answerer = new Plc(responseFiles, { mqtt })
+```
+
+Not there in MQTT 5: `FB_IotMqtt5ClientBase` with its callbacks, topic aliases (accepted, not
+used), message expiry (carried, never applied), and at most 32 user properties per message.
 
 ## Tc2_TcpIp: sockets on a simulated network
 
@@ -191,8 +227,92 @@ Beckhoff's TCP sample (a client project and a server project) runs this way with
 
 How it differs: a block has its answer one call after it was started; data that is sent has arrived
 at once and whole; nothing is lost or delayed; a connection to a port nobody listens on is refused
-at once (`16#8007274D`) instead of timing out. The TLS blocks (`FB_TlsSocketConnect` …) are not
-there.
+at once (`16#8007274D`) instead of timing out. The UDP buffer is 8192 bytes, as the library ships.
+
+**TLS**: `FB_TlsSocketCreate`, `FB_TlsSocketAddCa`, `FB_TlsSocketAddCrl`, `FB_TlsSocketSetCert`,
+`FB_TlsSocketSetPsk`, `FB_TlsSocketConnect`, `FB_TlsSocketListen`, with `ST_TlsConnectFlags`,
+`ST_TlsListenFlags` and the `TCPADSERROR_TLS_…` numbers. Nothing is encrypted and no certificate
+file is read. What is kept is what decides whether two sides can talk at all:
+
+- a TLS client reaches only a TLS listener, and a plain client does not reach a TLS listener;
+- with a shared secret (`FB_TlsSocketSetPsk`), identity and key must be the same on both sides;
+- with certificates, the server must have been given one, the client a CA certificate (unless
+  `bNoServerCertCheck`), and a certificate of its own when the server asks for one;
+- an empty path is "not found"; any other path is taken as a good file;
+- a setting after the connection was made is refused (`TCPADSERROR_TLS_INVALID_STATE`).
+
+Beckhoff's two TLS samples (shared secret, and certificates) run as they are. The host connects
+with `plc.net.hostConnect(8883, { identity: 'line1', key: 's3cret' })`.
+
+## Tc2_EtherCAT: states and parameters on a simulated bus
+
+`FB_EcGetSlaveState`, `FB_EcSetSlaveState`, `FB_EcReqSlaveState`, `FB_EcGetMasterState`,
+`FB_EcSetMasterState`, `FB_EcReqMasterState`, `FB_EcGetSlaveCount`, `FB_EcGetAllSlaveStates`,
+`FB_EcGetConfSlaves`, `FB_EcGetSlaveIdentity`, `FB_EcGetSlaveCrcError`, `FB_EcGetAllSlaveCrcErrors`,
+`FB_EcCoeSdoRead`, `FB_EcCoeSdoReadEx`, `FB_EcCoeSdoWrite`, `FB_EcCoeSdoWriteEx`, `F_CheckVendorId`,
+with `ST_EcSlaveState`, `ST_EcSlaveIdentity`, `ST_EcSlaveConfigData`, `ST_EcCrcError`,
+`EC_MAX_SLAVES` and the `EC_DEVICE_STATE_…` and `EC_LINK_STATE_…` constants.
+
+There is no fieldbus. Every simulated PLC has a bus that is the way a program hopes to find it: the
+master is in OP, and a slave that is asked about is there, in OP, with a good link. Whoever runs the
+PLC changes that, to see what the program does about it:
+
+```ts
+plc.ethercat.slave(1002, { name: 'EL3064', type: 'EL3064' })   // describe a slave
+plc.ethercat.slave(1002, { state: EC_STATE.INIT, link: EC_LINK.NOT_PRESENT })   // a cable is pulled
+plc.ethercat.object(1002, 0x1018, 1, [2, 0, 0, 0])             // a parameter the program can read
+plc.ethercat.assumePresent = false                             // only described slaves exist
+```
+
+A parameter can be read when the host gave it or the program wrote it before; any other read fails
+with "not found" (`16#70C`), and so does asking about a slave that is not there. A state that is
+asked for is taken at once. Emergency messages, process data, FoE, SoE and the topology blocks are
+not there.
+
+## Tc3_EventLogger: messages and alarms
+
+`FB_TcMessage`, `FB_TcAlarm`, `FB_TcEventLogger`, `FB_TcSourceInfo`, `FB_TcArguments`,
+`FB_ListenerBase2`, `FB_TcEvent`, `FB_TcEventFilter`, `FB_RequestEventText`,
+`FB_RequestEventClassName`, `FB_AsyncStrResult`, `F_GetEventText`, `F_GetEventClassName`,
+`FB_TcClearLoggedEventsSettings`, `FB_TcEventCsvExportSettings`, the interfaces `I_TcMessage`,
+`I_TcEventBase`, `I_TcArguments`, `I_TcSourceInfo`, and `TcEventEntry`, `TcEventSeverity`,
+`TcEventConfirmationState`, `TcLcid`.
+
+On a controller, events go to the TwinCAT event logger. Here every simulated PLC has an event log:
+
+```ts
+plc.events.onEvent(e => console.log(e.kind, e.source, e.text))   // message, raised, cleared, confirmed
+plc.events.logged            // what was sent, oldest first (the last 1000)
+plc.events.activeAlarms()    // raised, or still waiting for their confirmation
+```
+
+Every event is also written to the PLC's messages, where `ADSLOGSTR` output is, so it shows in the
+playground and in `firstscan run`. Two PLCs given the same log (`new Plc(files, { events })`) are
+like two PLC projects on one controller: a listener in one hears what the other sends. Beckhoff's
+publisher and listener samples run that way.
+
+**Event classes.** PLC code names its events as `TC_EVENTS.<class>.<event>`. TwinCAT generates that
+from the event classes of the project, which are kept in the `.tsproj` and in `.tmc` files. The
+`firstscan` command reads them from the folder of the PLC project and the one above it, so the
+names, the severities and the texts with their `{0}` arguments are those of the project. In the
+playground there is no TwinCAT project: declare a `TcEventEntry` constant yourself, and its text is
+then "Event" and its number.
+
+How it differs from the original:
+
+- **Texts come at once and in one language.** `RequestEventText` and `FB_RequestEventText` are done
+  in the call that asks; the language number is accepted and ignored.
+- **An alarm** is known by its class, its number and its source. Raising one that is raised, or
+  clearing one that is not, changes nothing and returns `S_FALSE`.
+- **Filters**: `IsMessage`, `IsAlarm`, `AND_OP`, `OR_OP` (AND first), `NOT_OP`, `FilterExpression`,
+  and the conditions `EventClass`, `EventId`, `Severity`, `TimeRaised`, `Source.Name`. Of the
+  comparisons, Beckhoff's manual and samples show `EqualTo`, `GreaterThan` and `Like`; `NotEqualTo`
+  and `LessThan` are here on the assumption that they are called so. `EtherCATDevice` is accepted
+  and never true.
+- **Exporting** needs files, which are not there: `ExportLoggedEvents` is done at once with an error.
+
+Not there: the remote event logger, cause and remedy texts, translations, the `AdsErr` conversions,
+and the system's own event classes (`TC_EVENTS.Win32EventClass` unless the project file defines it).
 
 ## Memory and pointers
 
@@ -254,18 +374,19 @@ written for [TcUnit](https://tcunit.org) with `firstscan test`.
 When a project uses a block FirstScan does not have, the message says which library it belongs to:
 
 ```
-Unknown type "FB_TcAlarm". It belongs to Beckhoff's Tc3_EventLogger library, which FirstScan does not include
+Unknown type "FB_CTRL_PID". It belongs to Beckhoff's Tc2_ControllerToolbox (TF4100, controller toolbox) library, which FirstScan does not include
 ```
 
-The larger ones that are missing: the event logger (Tc3_EventLogger), the controller toolbox
-(Tc2_ControllerToolbox), XML, MQTT 5 and TLS sockets, EtherCAT diagnostics and CoE access, the drive
-library (Tc2_MC2_Drive), Modbus, serial communication, OPC UA, and the file and ADS blocks of
-Tc2_System (`FB_FileOpen`, `ADSREAD` …).
+The larger ones that are missing: the controller toolbox (Tc2_ControllerToolbox), the drive library
+(Tc2_MC2_Drive) and the motion blocks for parameters, modulo moves and torque, building automation
+(TF8040), Modbus, serial communication, OPC UA, and the file and ADS blocks of Tc2_System
+(`FB_FileOpen`, `ADSREAD` …).
 
 ## Adding to a library
 
 The libraries are in `src/engine/libs/`. Most of each is Structured Text in a string
-(`utilities.ts`, `mc2.ts`, `json.ts`, `mqtt.ts`, `tcpip.ts`), compiled together with a project when
+(`utilities.ts`, `mc2.ts`, `json.ts`, `xml.ts`, `mqtt.ts`, `tcpip.ts`, `ethercat.ts`,
+`eventlogger.ts`), compiled together with a project when
 the project mentions one of the library's names. What Structured Text cannot do here, such as
 formatting, the calendar, a JSON parser or the simulated broker and network, is TypeScript next to
 it (`natives.ts` and the same files).

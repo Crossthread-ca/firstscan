@@ -227,10 +227,14 @@ function op(fr: Frame, c: Compiler, what: string, a: any, b: any, x: any, y: any
     case 'send': {
       const cls = guidText(b), list = f && typeof f === 'object' ? [...args(f).list] : []
       const info = classesOf(c).get(cls.toUpperCase())
-      log.add({
+      const e: PlcEvent = {
         kind: KINDS[Number(a)] ?? 'message', eventClass: cls, className: info?.name ?? '', eventName: info?.events.get(Number(x))?.name ?? '', eventId: Number(x), severity: Number(y), source: String(z),
         text: textOf(c, cls, Number(x), list), args: list, json: String(g ?? ''), time: ms(h),
-      })
+      }
+      log.add(e)
+      // and into the PLC's messages, so that it is seen where ADSLOGSTR output is seen
+      const what = e.kind === 'message' ? SEVERITY[e.severity] ?? 'Event' : `Alarm ${e.kind}`
+      c.R.log(e.severity >= 3 ? 'error' : e.severity === 2 ? 'warn' : 'hint', `${what}: ${e.text}  (${e.source})`)
       return 1
     }
     case 'now': return stamp(now())

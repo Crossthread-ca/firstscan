@@ -32,7 +32,8 @@ describe('ADS server, seen by the reference client', () => {
     const info = await client.connect()
     expect(info.connected).toBe(true)
     expect(client.metaData.plcDeviceInfo?.deviceName).toBe('FirstScan PLC')
-    expect(client.metaData.plcRuntimeState?.adsStateStr).toBe('Run')
+    // asked for directly: the copy in metaData arrives with the first notification, a moment later
+    expect((await client.readPlcRuntimeState()).adsStateStr).toBe('Run')
     expect(client.metaData.plcUploadInfo?.symbolCount).toBeGreaterThan(20)
     expect(server.clients()).toBe(1)
   })

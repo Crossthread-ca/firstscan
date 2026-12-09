@@ -1512,3 +1512,103 @@ describe('sockets with TLS', () => {
     expect(result(true, false)).toEqual([true, 0x8087, 0x8081])      // the server asks for a client certificate
   })
 })
+
+describe('MQTT 5', () => {
+  const SETUP = `
+    IF NOT bSet THEN bSet := TRUE; c.sClientId := 'unit-1'; END_IF
+    c.Execute(TRUE);`
+
+  it('sends and receives user properties, a content type and subscription identifiers', () => {
+    const plc = start(prog(`c : FB_IotMqtt5Client; m : FB_IotMqtt5Message; pub : FB_IotMqtt5PublishProperties; sub : FB_IotMqtt5SubscribeProperties;
+      bSet, bSubscribed, bSent, bRetainOk : BOOL; sTopic : STRING := 'plant/line1/state'; sFilter : STRING := 'plant/#'; sPayload : STRING(80) := 'running';
+      sRcv, sType, sName0, sValue0, sByName, sMissing : STRING(80); nProps, nIds : UINT; aIds : ARRAY[1..4] OF UDINT; hr1, hr2, hrAdd : HRESULT; nGot : UDINT;`, SETUP + `
+      IF c.bConnected THEN
+        bRetainOk := c.fbConnAckProps.bPropertiesAvailable AND c.fbConnAckProps.bRetainAvailable;
+        IF NOT bSubscribed THEN
+          sub.nSubId := 42;
+          bSubscribed := c.Subscribe(sTopic := sFilter, eQoS := TcIotMqttQos.AtLeastOnceDelivery, pProps := sub.pSubscribeProperties);
+        ELSIF NOT bSent THEN
+          pub.sContentType := 'text/plain'; pub.bPayloadUtf8 := TRUE;
+          pub.ClearUserProperties();
+          hrAdd := pub.AddUserProperty('shift', 'night');
+          pub.AddUserProperty('operator', 'Sven');
+          bSent := c.Publish(sTopic := sTopic, pPayload := ADR(sPayload), nPayloadSize := LEN2(ADR(sPayload)) + 1, eQoS := TcIotMqttQos.AtLeastOnceDelivery,
+                             bRetain := FALSE, bQueue := FALSE, pProps := pub.pPublishProperties);
+        END_IF
+      END_IF
+      IF c.fbMessageQueue.nQueuedMessages > 0 THEN
+        IF c.fbMessageQueue.Dequeue(fbMessage := m) THEN
+          nGot := nGot + 1;
+          m.GetPayload(pPayload := ADR(sRcv), nPayloadSize := SIZEOF(sRcv), bSetNullTermination := FALSE);
+          sType := m.sContentType; nProps := m.nUserPropertyCnt; nIds := m.nSubIdCnt;
+          m.GetUserPropertyByIdx(nIdx := 0, pName := ADR(sName0), nNameSize := SIZEOF(sName0), pValue := ADR(sValue0), nValueSize := SIZEOF(sValue0));
+          hr1 := m.GetUserPropertyValueByName(sName := 'operator', pValue := ADR(sByName), nValueSize := SIZEOF(sByName));
+          hr2 := m.GetUserPropertyValueByName(sName := 'nobody', pValue := ADR(sMissing), nValueSize := SIZEOF(sMissing));
+          m.GetSubIds(aSubIds := aIds);
+        END_IF
+      END_IF`))
+    const heard: any[] = []
+    plc.mqtt.onPublish(m => heard.push(m))
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.bRetainOk'), v(plc, 'MAIN.nGot'), v(plc, 'MAIN.sRcv'), v(plc, 'MAIN.sType'), v(plc, 'MAIN.nProps'), v(plc, 'MAIN.nIds')]).toEqual([true, 1, 'running', 'text/plain', 2, 1])
+    expect([v(plc, 'MAIN.sName0'), v(plc, 'MAIN.sValue0'), v(plc, 'MAIN.sByName'), v(plc, 'MAIN.hr1'), v(plc, 'MAIN.hrAdd')]).toEqual(['shift', 'night', 'Sven', 0, 0])
+    expect(v(plc, 'MAIN.hr2')).toBeLessThan(0)
+    expect(v(plc, 'MAIN.aIds')).toEqual([42, 0, 0, 0])
+    expect(heard[0].props).toEqual({ contentType: 'text/plain', utf8: true, user: [['shift', 'night'], ['operator', 'Sven']] })
+    // from outside, with properties of its own
+    plc.mqtt.publish('plant/line2/state', 'stopped', { props: { contentType: 'text/x-state', user: [['operator', 'Uwe']] } })
+    plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.nGot'), v(plc, 'MAIN.sRcv'), v(plc, 'MAIN.sType'), v(plc, 'MAIN.sByName')]).toEqual([2, 'stopped', 'text/x-state', 'Uwe'])
+  })
+
+  it('asks and answers: a request names where the answer goes and what comes back with it', () => {
+    const plc = start(prog(`req, res : FB_IotMqtt5Client; m, a : FB_IotMqtt5Message; noProps : FB_IotMqtt5PublishProperties;
+      n : INT; sAsk : STRING := 'service/add'; sBack : STRING := 'service/add/answers'; sQuestion : STRING(40) := '2+3'; sAnswer : STRING(40);
+      sGot, sWhere, sResult : STRING(80); nTicket : UDINT := 7001; nTicketSeen, nTicketBack : UDINT; hr : HRESULT; b1, b2, bAsked, bAnswered : BOOL;`, `
+      n := n + 1;
+      IF n = 1 THEN req.sClientId := 'asker'; res.sClientId := 'answerer'; END_IF
+      req.Execute(TRUE); res.Execute(TRUE);
+      IF n = 2 THEN b1 := res.Subscribe(sTopic := sAsk, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := NULL); b2 := req.Subscribe(sTopic := sBack, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := 0); END_IF
+      IF n = 3 THEN
+        bAsked := req.Request(sTopic := sAsk, sResponseTopic := sBack, pPayload := ADR(sQuestion), nPayloadSize := LEN2(ADR(sQuestion)) + 1, eQoS := TcIotMqttQos.AtMostOnceDelivery,
+                              bRetain := FALSE, bQueue := FALSE, pProps := noProps.pPublishProperties, pCorrelationData := ADR(nTicket), nCorrelationDataSize := SIZEOF(nTicket));
+      END_IF
+      IF res.fbMessageQueue.nQueuedMessages > 0 AND_THEN res.fbMessageQueue.Dequeue(fbMessage := m) THEN
+        m.GetPayload(ADR(sGot), SIZEOF(sGot), FALSE);
+        hr := m.GetResponseTopic(pResponseTopic := ADR(sWhere), nResponseTopicSize := SIZEOF(sWhere));
+        m.GetCorrelationData(ADR(nTicketSeen), SIZEOF(nTicketSeen));
+        sAnswer := '5';
+        bAnswered := res.Response(sResponseTopic := sWhere, pPayload := ADR(sAnswer), nPayloadSize := LEN2(ADR(sAnswer)) + 1, eQoS := TcIotMqttQos.AtMostOnceDelivery,
+                                  bRetain := FALSE, bQueue := FALSE, pProps := noProps.pPublishProperties, pCorrelationData := ADR(nTicketSeen), nCorrelationDataSize := SIZEOF(nTicketSeen));
+      END_IF
+      IF req.fbMessageQueue.nQueuedMessages > 0 AND_THEN req.fbMessageQueue.Dequeue(fbMessage := a) THEN
+        a.GetPayload(ADR(sResult), SIZEOF(sResult), FALSE);
+        a.GetCorrelationData(ADR(nTicketBack), SIZEOF(nTicketBack));
+      END_IF`))
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.b1'), v(plc, 'MAIN.b2'), v(plc, 'MAIN.bAsked'), v(plc, 'MAIN.bAnswered'), v(plc, 'MAIN.hr')]).toEqual([true, true, true, true, 0])
+    expect([v(plc, 'MAIN.sGot'), v(plc, 'MAIN.sWhere'), v(plc, 'MAIN.nTicketSeen'), v(plc, 'MAIN.sResult'), v(plc, 'MAIN.nTicketBack')]).toEqual(['2+3', 'service/add/answers', 7001, '5', 7001])
+  })
+
+  it('keeps a client from getting its own messages back when it asks for that, and handles retained messages as asked', () => {
+    const plc = start(prog(`a, b : FB_IotMqtt5Client; ma, mb : FB_IotMqtt5Message; sub : FB_IotMqtt5SubscribeProperties; n : INT; t : STRING := 'news'; p : STRING(20) := 'hello';
+      nA, nB : UDINT; late : FB_IotMqtt5Client; lateSub : FB_IotMqtt5SubscribeProperties; ml : FB_IotMqtt5Message; nLate : UDINT; kept : STRING := 'kept';`, `
+      n := n + 1;
+      IF n = 1 THEN a.sClientId := 'a'; b.sClientId := 'b'; late.sClientId := 'late'; END_IF
+      a.Execute(TRUE); b.Execute(TRUE); late.Execute(n >= 6);
+      IF n = 2 THEN sub.bNoLocal := TRUE; a.Subscribe(sTopic := t, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := sub.pSubscribeProperties); b.Subscribe(sTopic := t, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := 0); END_IF
+      IF n = 3 THEN a.Publish(sTopic := t, pPayload := ADR(p), nPayloadSize := 6, eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE, pProps := 0); END_IF
+      IF n = 4 THEN a.Publish(sTopic := kept, pPayload := ADR(p), nPayloadSize := 6, eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := TRUE, bQueue := FALSE, pProps := 0); END_IF
+      IF n = 7 THEN lateSub.nRetainHandling := 2; late.Subscribe(sTopic := kept, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := lateSub.pSubscribeProperties); END_IF
+      IF n = 9 THEN lateSub.nRetainHandling := 0; late.Subscribe(sTopic := kept, eQoS := TcIotMqttQos.AtMostOnceDelivery, pProps := lateSub.pSubscribeProperties); END_IF
+      IF a.fbMessageQueue.nQueuedMessages > 0 AND_THEN a.fbMessageQueue.Dequeue(fbMessage := ma) THEN nA := nA + 1; END_IF
+      IF b.fbMessageQueue.nQueuedMessages > 0 AND_THEN b.fbMessageQueue.Dequeue(fbMessage := mb) THEN nB := nB + 1; END_IF
+      IF late.fbMessageQueue.nQueuedMessages > 0 AND_THEN late.fbMessageQueue.Dequeue(fbMessage := ml) THEN nLate := nLate + 1; END_IF`))
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect([v(plc, 'MAIN.nA'), v(plc, 'MAIN.nB'), v(plc, 'MAIN.nLate')]).toEqual([0, 1, 0])
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(v(plc, 'MAIN.nLate')).toBe(1)
+  })
+})

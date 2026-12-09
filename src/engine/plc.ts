@@ -2,7 +2,7 @@
 
 import type { Diagnostic, VarSection } from './ast'
 import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
-import { brokerOf, moveBroker, type Broker } from './libs/mqtt'
+import { brokerOf, moveBroker, useBroker, type Broker } from './libs/mqtt'
 import { netOf, useNet, type Net } from './libs/tcpip'
 import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
 
@@ -34,6 +34,8 @@ export interface PlcOptions {
   utcOffsetMinutes?: number
   /** The simulated network the socket blocks use. Give two PLCs the same one and they can reach each other. */
   net?: Net
+  /** The simulated MQTT broker. Give two PLCs the same one (new Broker()) and they can publish to each other. */
+  mqtt?: Broker
   /** The project's own library name, for code that writes it before its own names (MyLib.FB_X). */
   namespace?: string
 }
@@ -76,6 +78,7 @@ export class Plc {
     c.R.epochMs = opts.startTime ?? Date.now()
     c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
     if (opts.net) useNet(c, opts.net)
+    if (opts.mqtt) useBroker(c, opts.mqtt)
     c.ownNs = (opts.namespace ?? '').toLowerCase()
     try {
       c.compile(files)

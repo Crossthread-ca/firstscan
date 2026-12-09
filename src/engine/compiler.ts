@@ -1734,6 +1734,8 @@ export class Compiler {
     if (ns !== undefined) { this.err(loc, `The library ${this.nsRaw.get(ns)} has nothing called "${raw}"`); return this.bad() }
     if (isBuiltin(name)) return { r: 'builtin', name }
     if (LIBS.has(name) || name === this.ownNs) return { r: 'lib' }
+    // NULL: no pointer, no interface. The same as 0
+    if (name === 'null') return { r: 'val', t: T.ANYINT, get: () => 0, cv: 0, exact: true }
     // a qualified-only global used without its list name gets a pointed message
     for (const g of this.gvls) if (g.byName.has(name)) { this.err(loc, `"${raw}" lives in ${g.raw}, which is marked qualified_only. Write ${g.raw}.${raw}`); return this.bad() }
     for (const en of this.enums) if (en.members.has(name)) { this.err(loc, `"${raw}" is a value of ${en.raw}, which is marked qualified_only. Write ${en.raw}.${raw}`); return this.bad() }

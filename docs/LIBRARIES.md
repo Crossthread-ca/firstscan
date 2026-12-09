@@ -12,6 +12,9 @@ works too: `Tc2_MC2.MC_Power`, `Tc2_Utilities.FB_FormatString`.
 If a project declares something with the same name as a block on this page, the project's own
 version is used.
 
+Libraries that are projects themselves, your own or open-source ones such as TcOpen, are a different
+matter: FirstScan compiles them together with your project. See [Library projects](#library-projects).
+
 ## Always there: Tc2_Standard, Tc2_System, Tc2_Math
 
 | | |
@@ -26,21 +29,27 @@ version is used.
 | The task | `_TaskInfo`, `GETCURTASKINDEX`, `GETCURTASKINDEXEX`, `TIME()`, `LTIME()` |
 | Messages | `ADSLOGSTR`, `ADSLOGDINT`, `ADSLOGLREAL` (they go to the Messages list) |
 | Time stamps | `F_GetSystemTime`, `FILETIME64_TO_DT`, `DT_TO_FILETIME64`, `F_GetActualDcTime64`, `F_GetCurDcTaskTime64` |
-| Types and constants | `T_MaxString`, `T_AmsNetId`, `T_AmsPort`, `T_IPv4Addr`, `T_FILETIME64`, `T_DCTIME64`, `PVOID`, `HRESULT`, `PI`, `DEFAULT_ADS_TIMEOUT`, `ADSLOG_MSGTYPE_…` |
+| Memory | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP`, `ADR`, `SIZEOF`, `__NEW`, `__DELETE` (see [Memory and pointers](#memory-and-pointers)) |
+| What the compiler brings | `ANY` inputs with `__SYSTEM.TYPE_CLASS` (also as `IBaseLibrary.TypeClass`), `ANY_TO_<type>`, `__VARINFO` and `__SYSTEM.VAR_INFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`, `__SYSTEM.IQueryInterface` |
+| Library versions | `ST_LibVersion`, `F_CmpLibVersion` |
+| Types and constants | `T_MaxString`, `T_AmsNetId`, `T_AmsPort`, `T_IPv4Addr`, `T_FILETIME64`, `T_DCTIME64`, `PVOID`, `HRESULT`, `S_OK`, `S_FALSE`, `E_FAIL` and the other common results, `PI`, `DEFAULT_ADS_TIMEOUT`, `ADSLOG_MSGTYPE_…` |
 
-## Tc2_Utilities (with a few blocks of Tc2_System and Tc3_Module)
+## Tc2_Utilities (with a few blocks of Tc2_System, Tc2_EtherCAT and Tc3_Module)
 
 | | |
 | --- | --- |
 | Formatted text | `FB_FormatString` with `F_BOOL`, `F_BYTE`, `F_WORD`, `F_DWORD`, `F_LWORD`, `F_SINT`, `F_INT`, `F_DINT`, `F_LINT`, `F_USINT`, `F_UINT`, `F_UDINT`, `F_ULINT`, `F_REAL`, `F_LREAL`, `F_STRING`; `T_Arg`, `E_ArgType` |
-| The clock | `NT_GetTime`, `FB_LocalSystemTime`, `GETSYSTEMTIME`, `RTC`, `RTC_EX`, `RTC_EX2` |
+| The clock | `NT_GetTime`, `NT_SetLocalTime`, `FB_LocalSystemTime`, `GETSYSTEMTIME`, `RTC`, `RTC_EX`, `RTC_EX2` |
+| Time zones | `ST_TimeZoneInformation`, `FB_GetTimeZoneInformation`, `FB_SetTimeZoneInformation`, `FB_TzSpecificLocalTimeToSystemTime`, `FB_SystemTimeToTzSpecificLocalTime` |
+| Distributed clock time | `SYSTEMTIME_TO_DCTIME64`, `DCTIME64_TO_SYSTEMTIME`, `F_GetCurDcTickTime64` |
 | Date and time conversions | `SYSTEMTIME_TO_DT`, `DT_TO_SYSTEMTIME`, `SYSTEMTIME_TO_STRING`, `STRING_TO_SYSTEMTIME`, `SYSTEMTIME_TO_FILETIME`, `FILETIME_TO_SYSTEMTIME`, `SYSTEMTIME_TO_FILETIME64`, `FILETIME64_TO_SYSTEMTIME`, `FILETIME_TO_DT`, `DT_TO_FILETIME`, `TIME_TO_OTSTRUCT`, `OTSTRUCT_TO_TIME` |
 | The calendar | `F_GetDayOfWeek`, `F_GetWeekOfTheYear`, `F_GetDOYOfYearMonthDay`, `F_GetMaxMonthDays`, `F_YearIsLeapYear` |
 | A queue of strings | `FB_StringRingBuffer` (`A_AddTail`, `A_GetHead`, `A_RemoveHead`, `A_Reset`) |
+| Bytes | `FB_MemRingBuffer`, `FB_MemBufferSplit`, `E_EnumCmdType`, `DATA_TO_HEXSTR`, `STRNCPY`, `WSTRING_TO_STRING2`, `STRING_TO_WSTRING2` |
 | Control | `FB_BasicPID` |
 | Measuring | `PROFILER` |
 | Numbers | `BCD_TO_DEC`, `DEC_TO_BCD`, `HOST_TO_BE16`, `HOST_TO_BE32`, `BE16_TO_HOST`, `BE32_TO_HOST`, `DEG_TO_RAD`, `RAD_TO_DEG` |
-| Addresses | `F_CreateAmsNetId`, `F_ScanAmsNetIds`, `F_CreateIPv4Addr`, `F_ScanIPv4AddrIds` |
+| Addresses | `F_CreateAmsNetId`, `F_ScanAmsNetIds`, `F_CreateIPv4Addr`, `F_ScanIPv4AddrIds`, `FB_GetLocalAmsNetId` |
 | Results | `SUCCEEDED`, `FAILED` |
 | Types | `TIMESTRUCT`, `T_FILETIME`, `OTSTRUCT`, `PROFILERSTRUCT`, `ST_AmsAddr`, `T_AmsNetIdArr`, `T_IPv4AddrArr`, `E_TimeZoneID` |
 
@@ -59,6 +68,16 @@ How these differ from the originals:
 - **`PROFILER`** measures time on the computer that runs FirstScan, which says little about a
   controller.
 - **`BCD_TO_DEC` and `DEC_TO_BCD`** finish in the scan they are started in.
+- **The simulated PLC has a fixed distance from UTC** and no daylight saving rules of its own.
+  `FB_GetTimeZoneInformation` reports that distance without rules, `FB_SetTimeZoneInformation`
+  changes it and ignores the rules it is given. The two conversion blocks do follow the rules they
+  are given, including the hour that a clock shows twice in autumn. `NT_SetLocalTime` sets the
+  simulated clock.
+- **`FB_MemRingBuffer`** keeps its entries itself, like the string buffer: it counts the bytes as the
+  original does but does not write into the buffer you give it.
+- **Distributed clock time** is nanoseconds since 2000 in a 64-bit number. FirstScan keeps such numbers
+  exactly only up to 2^53, so these values are right to a fraction of a microsecond, not to the
+  nanosecond.
 
 ## Tc2_MC2: motion on a simulated axis
 
@@ -102,6 +121,128 @@ What the simulated axis is, and is not:
 Not there: coupling and cams (`MC_GearIn`, `MC_CamIn` …), `MC_MoveModulo`, `MC_TouchProbe`,
 superposition, reading and writing NC parameters, software limits.
 
+## Tc3_JsonXml: JSON
+
+| | |
+| --- | --- |
+| Writing | `FB_JsonSaxWriter` and `FB_JsonSaxPrettyWriter`: `StartObject`, `AddKey`, `AddKeyNumber`, `AddKeyString`, `AddDint`, `AddLreal`, `AddBool`, `AddDateTime`, `AddBase64`, `AddRawObject`, `GetDocument`, `CopyDocument`, `ResetDocument` and the rest of the documented methods |
+| Reading and changing | `FB_JsonDomParser` and `FB_JsonDynDomParser`: `ParseDocument`, `FindMember`, `FindMemberPath`, `HasMember`, `GetArraySize`, `GetArrayValueByIdx`, the member and array iterators, every `Is…`, `Get…`, `Set…`, `Add…Member` and `Pushback…Value`, `RemoveMemberByName`, `GetJson`, `CopyJson` |
+| A structure as JSON | `FB_JsonReadWriteDataType`: `AddJsonValueFromSymbol`, `AddJsonKeyValueFromSymbol`, `AddJsonKeyPropertiesFromSymbol`, `GetJsonStringFromSymbol`, `CopyJsonStringFromSymbol`, `SetSymbolFromJson`, `GetDataTypeNameByAddress`, `GetSymbolNameByAddress`, `CopySymbolNameByAddress` |
+
+The two samples in Beckhoff's manual produce the output the manual shows. A structure is written by
+its type: members in declaration order, `REAL` at single precision, dates as ISO 8601 text, arrays as
+JSON arrays, and the `Unit` and `DisplayName` attributes of a member as its properties.
+
+Not there: `FB_JsonSaxReader`, everything for XML (`FB_XmlDomParser`), `GetJsonFromSymbol`, and
+loading or saving a document as a file (those two methods always report failure).
+
+## Tc3_IotBase: MQTT against a broker inside the PLC
+
+`FB_IotMqttClient` (`Execute`, `Publish`, `Subscribe`, `Unsubscribe`, the `OnMqttMessage` callback),
+`FB_IotMqttMessageQueue`, `FB_IotMqttMessage`, `TcIotMqttQos`, `ETcIotMqttClientState`,
+`ST_IotMqttWill`, `ST_IotMqttTls`.
+
+There is no network. Every simulated PLC has a small MQTT broker of its own, and every
+`FB_IotMqttClient` in the program connects to it, whatever host name it is given. So one client can
+publish what another subscribes to, and Beckhoff's publish-and-subscribe sample runs as it is. The
+broker matches topics with `+` and `#` and keeps retained messages.
+
+![The playground running the JSON over MQTT example: a level, the value read back from the JSON once a second, and the count of messages](telemetry.png)
+
+The playground has this as an example (*JSON over MQTT*): a structure goes out as JSON once a second
+and the program reads the level back out of what arrives.
+
+Whoever runs the PLC is on the same broker:
+
+```ts
+const plc = new Plc(files)
+plc.mqtt.onPublish(m => console.log(m.topic, m.text))     // what the program sends
+plc.mqtt.publish('plant/TK-202/reading', '{"fLevel":12.5}')   // something for it to receive
+```
+
+What it is not: a connection is always there at once and never drops, so the last will is never
+sent and the reconnect settings do nothing; quality of service is kept with a message but every
+message arrives exactly once anyway; TLS settings are accepted and ignored. MQTT 5
+(`FB_IotMqtt5Client`) is not there.
+
+## Tc2_TcpIp: sockets on a simulated network
+
+`FB_SocketConnect`, `FB_SocketClose`, `FB_SocketCloseAll`, `FB_SocketListen`, `FB_SocketAccept`,
+`FB_SocketSend`, `FB_SocketReceive`, `FB_SocketUdpCreate`, `FB_SocketUdpSendTo`,
+`FB_SocketUdpReceiveFrom`, `FB_SocketUdpAddMulticastAddress`, `FB_SocketUdpDropMulticastAddress`,
+the helpers `FB_ClientServerConnection`, `FB_ServerClientConnection`, `FB_ConnectionlessSocket` and
+`F_CreateServerHnd`, `HSOCKET_TO_STRING`, `HSOCKET_TO_STRINGEX`, `SOCKETADDR_TO_STRING`, with
+`T_HSOCKET`, `T_HSERVER`, `ST_SockAddr` and the documented error numbers.
+
+Again there is no real network. A PLC has a network of its own on which a port is the address: a
+listener on port 200 is reached by whatever connects to port 200, and host names are not looked at.
+A client and a server in one program reach each other. Two PLCs reach each other when they are
+given the same network, and whoever runs a PLC can play the other side:
+
+```ts
+const net = new Net()                                    // from src/engine/libs/tcpip
+const server = new Plc(serverFiles, { net }), client = new Plc(clientFiles, { net })
+
+const conn = plc.net.hostConnect(200)                    // or: be the client yourself
+conn.send('hello\0'); plc.scan(); console.log(conn.readText())
+```
+
+Beckhoff's TCP sample (a client project and a server project) runs this way without changes.
+
+How it differs: a block has its answer one call after it was started; data that is sent has arrived
+at once and whole; nothing is lost or delayed; a connection to a port nobody listens on is refused
+at once (`16#8007274D`) instead of timing out. The TLS blocks (`FB_TlsSocketConnect` …) are not
+there.
+
+## Memory and pointers
+
+A controller has memory with addresses; FirstScan has variables. It lays a variable out in bytes when
+a program asks for bytes, the way TwinCAT does on a PC: little-endian, each member aligned to its own
+size.
+
+- `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` work between any two variables, so a structure can be
+  copied into an array of bytes and back.
+- A pointer can be moved: from element to element of an array (`p + SIZEOF(INT)`, `p[i]`), and byte
+  by byte through one string, number or structure (`pByte := ADR(sText) + 3`).
+- `ADR(x)` can be kept in a `ULINT` or `PVOID` to tell two things apart. The number is not a real
+  address, and a number cannot be turned back into a pointer.
+- `__NEW` and `__DELETE` make and free elementary values, structures and arrays of them, not function
+  blocks.
+
+Where a controller would read or overwrite whatever lies behind a variable, FirstScan stops and
+says how many bytes were asked for and how many there are. A `UNION` still keeps its members
+separate.
+
+## Library projects
+
+A TwinCAT project names the libraries it uses in its `.plcproj`. For those on this page nothing is
+needed. For any other, `firstscan check`, `run` and `test` look for a PLC project with that name in
+the same repository (the folder with `.git`, or else the folder you gave) and compile it together
+with your project, and the libraries that one refers to as well:
+
+```console
+$ firstscan check ./Line1
+library Conveyors  ../libs/Conveyors/Conveyors.plcproj, 14 files
+library Core  ../libs/Core/Core.plcproj, 31 files
+  2 problems in parts of it that this project does not use (not counted)
+12 files, 0 errors, 0 warnings
+```
+
+- **Each library has its namespace.** `Core.FB_Timer` and `FB_Timer` both work, a library and the
+  project may declare the same name (each sees its own first), and a library's own `MAIN` does not
+  run.
+- **What the project does not use is left out.** A part of a library that nothing refers to is
+  neither set up nor run, and a problem in it does not stop the project; `--libraries` lists those
+  problems. This follows TwinCAT, where an object that nothing refers to is not built unless it is
+  marked [`{attribute 'linkalways'}`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/2529686923.html).
+  FirstScan honours that attribute: a part that carries it always counts as used.
+- **A problem in a part the project does use** is reported under the library's name and stops the
+  project, like one of its own.
+- `--no-libraries` turns the search off.
+
+This is how projects built on [TcOpen](https://github.com/TcOpenGroup/TcOpen) compile and run. In the
+playground only one project is read; library projects are a feature of the command line.
+
 ## TcUnit
 
 `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`, `TEST_FINISHED_NAMED`, `RUN`,
@@ -113,21 +254,21 @@ written for [TcUnit](https://tcunit.org) with `firstscan test`.
 When a project uses a block FirstScan does not have, the message says which library it belongs to:
 
 ```
-Unknown type "FB_SocketSend". It belongs to Beckhoff's Tc2_TcpIp (TF6310, TCP/IP) library, which FirstScan does not include
+Unknown type "FB_TcAlarm". It belongs to Beckhoff's Tc3_EventLogger library, which FirstScan does not include
 ```
 
-The larger ones that are missing: TCP/IP sockets (Tc2_TcpIp), MQTT (Tc3_IotBase), JSON and XML
-(Tc3_JsonXml), the event logger (Tc3_EventLogger), the controller toolbox (Tc2_ControllerToolbox),
-EtherCAT diagnostics, Modbus, serial communication, OPC UA, files and ADS blocks of Tc2_System
-(`FB_FileOpen`, `ADSREAD` …), and the memory buffers of Tc2_Utilities that copy raw bytes
-(`FB_MemRingBuffer`).
+The larger ones that are missing: the event logger (Tc3_EventLogger), the controller toolbox
+(Tc2_ControllerToolbox), XML, MQTT 5 and TLS sockets, EtherCAT diagnostics and CoE access, the drive
+library (Tc2_MC2_Drive), Modbus, serial communication, OPC UA, and the file and ADS blocks of
+Tc2_System (`FB_FileOpen`, `ADSREAD` …).
 
 ## Adding to a library
 
 The libraries are in `src/engine/libs/`. Most of each is Structured Text in a string
-(`utilities.ts`, `mc2.ts`), compiled together with a project when the project mentions one of the
-library's names. What Structured Text cannot do here, such as formatting or the calendar, is in
-`natives.ts`.
+(`utilities.ts`, `mc2.ts`, `json.ts`, `mqtt.ts`, `tcpip.ts`), compiled together with a project when
+the project mentions one of the library's names. What Structured Text cannot do here, such as
+formatting, the calendar, a JSON parser or the simulated broker and network, is TypeScript next to
+it (`natives.ts` and the same files).
 
 - Take the interface from Beckhoff's documentation: names, order, types and defaults. Do not copy
   code or descriptions.

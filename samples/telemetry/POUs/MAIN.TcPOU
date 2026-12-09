@@ -1,0 +1,72 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000014}" SpecialFunc="None">
+    <Declaration><![CDATA[// A reading goes out as JSON over MQTT once a second and comes back in.
+// There is no network here: the broker is inside the simulated PLC, so
+// what the program publishes it can also subscribe to. In TwinCAT the
+// same code talks to a real broker.
+PROGRAM MAIN
+VAR
+    fbMqtt    : FB_IotMqttClient;
+    fbQueue   : FB_IotMqttMessageQueue;
+    fbMessage : FB_IotMqttMessage;
+    fbJson    : FB_JsonReadWriteDataType;
+    fbParser  : FB_JsonDomParser;
+    fbEvery   : TON := (PT := T#1S);
+    sTopicPub : STRING := 'plant/TK-101/reading';
+    sTopicSub : STRING := 'plant/+/reading';     // + stands for any one name
+    stNow     : ST_Reading;          // what the plant is doing
+    sOut      : STRING(255);         // the JSON that was sent
+    sIn       : STRING(255);         // the JSON that came back
+    fLevelIn  : LREAL;               // the level read out of it
+    nSent     : UDINT;
+    nReceived : UDINT;
+    bSetUp    : BOOL;
+    bSubscribed : BOOL;
+    fStep     : LREAL := 0.0625;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// The plant: a level that goes up and down.
+stNow.fLevel := stNow.fLevel + fStep;
+IF stNow.fLevel > 80.0 OR stNow.fLevel < 20.0 THEN fStep := -fStep; END_IF
+stNow.bFilling := fStep > 0.0;
+
+IF NOT bSetUp THEN
+    bSetUp := TRUE;
+    stNow.sTag := 'TK-101';
+    stNow.fLevel := 20.0;
+    fbMqtt.sHostName := 'localhost';
+    fbMqtt.nHostPort := 1883;
+    fbMqtt.sClientId := 'firstscan-demo';
+    fbMqtt.ipMessageQueue := fbQueue;
+END_IF
+fbMqtt.Execute(TRUE);
+
+IF fbMqtt.bConnected THEN
+    IF NOT bSubscribed THEN
+        bSubscribed := fbMqtt.Subscribe(sTopic := sTopicSub, eQoS := TcIotMqttQos.AtMostOnceDelivery);
+    END_IF
+    fbEvery(IN := TRUE);
+    IF fbEvery.Q THEN
+        fbEvery(IN := FALSE);
+        stNow.nCount := stNow.nCount + 1;
+        // the structure as JSON, by its type
+        fbJson.CopyJsonStringFromSymbol('ST_Reading', SIZEOF(stNow), ADR(stNow), sOut, SIZEOF(sOut));
+        fbMqtt.Publish(sTopic := sTopicPub, pPayload := ADR(sOut), nPayloadSize := LEN2(ADR(sOut)) + 1,
+                       eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE);
+        nSent := nSent + 1;
+    END_IF
+END_IF
+
+// What arrives: take the level out of the JSON again.
+IF fbQueue.nQueuedMessages > 0 THEN
+    IF fbQueue.Dequeue(fbMessage := fbMessage) THEN
+        fbMessage.GetPayload(pPayload := ADR(sIn), nPayloadSize := SIZEOF(sIn), bSetNullTermination := FALSE);
+        fLevelIn := fbParser.GetDouble(fbParser.FindMember(fbParser.ParseDocument(sIn), 'fLevel'));
+        nReceived := nReceived + 1;
+    END_IF
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

@@ -75,13 +75,17 @@ function projectFiles(proj: string, from: string, all?: string[]): { files: Proj
   return r
 }
 
-/** Every .plcproj near a project, by the names it goes by as a library. Nearness: the repository the project is in. */
-function libraryIndex(start: string): Map<string, { path: string; info: PlcprojInfo }> {
-  let top = start
+/** Where library projects are looked for: the repository the project is in, or else the folder that was given. */
+function searchRoot(start: string, given: string): string {
   for (let d = start; ; d = dirname(d)) {
-    if (existsSync(join(d, '.git'))) { top = d; break }
+    if (existsSync(join(d, '.git'))) return d
     if (dirname(d) === d) break
   }
+  return start.startsWith(given) ? given : start
+}
+
+/** Every .plcproj under a folder, by the names it goes by as a library. */
+function libraryIndex(top: string): Map<string, { path: string; info: PlcprojInfo }> {
   const found: string[] = []
   const look = (dir: string, depth: number) => {
     let entries
@@ -104,15 +108,14 @@ function libraryIndex(start: string): Map<string, { path: string; info: PlcprojI
 const indexes = new Map<string, ReturnType<typeof libraryIndex>>()
 
 /** Add the library projects a project refers to (and those they refer to) to its files. */
-function addLibraries(p: Project, proj: string) {
+function addLibraries(p: Project, proj: string, given: string) {
   const own = plcprojInfo(readFileSync(proj, 'utf8'))
   p.namespace = own.namespace || undefined
   const wanted = own.refs.filter(r => !isBuiltInLibrary(r.name))
   if (!wanted.length) return
-  let top = p.root
-  for (let d = p.root; ; d = dirname(d)) { if (existsSync(join(d, '.git'))) { top = d; break } if (dirname(d) === d) break }
+  const top = searchRoot(p.root, given)
   let index = indexes.get(top)
-  if (!index) indexes.set(top, index = libraryIndex(p.root))
+  if (!index) indexes.set(top, index = libraryIndex(top))
   const seen = new Set<string>([resolve(proj)])
   const queue = [...wanted]
   for (let i = 0; i < queue.length; i++) {
@@ -150,7 +153,7 @@ export function loadProjects(path: string, opts: { libraries?: boolean } = {}): 
     const root = dirname(pp)
     const r = projectFiles(pp, root, all)
     const p: Project = { name: basename(pp).replace(/\.plcproj$/i, ''), root, files: r.files, notes: r.notes, libraries: [], missing: [] }
-    if (opts.libraries !== false) addLibraries(p, pp)
+    if (opts.libraries !== false) addLibraries(p, pp, abs)
     return p
   })
 }

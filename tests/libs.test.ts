@@ -1414,3 +1414,11 @@ describe('time zones, setting the clock and distributed clock time', () => {
     expect([v(plc, 'MAIN.buf'), v(plc, 'MAIN.size'), v(plc, 'MAIN.small'), v(plc, 'MAIN.zero')]).toEqual(['MAIN.cell.bReady', 17, '', 0])
   })
 })
+
+describe('names from open-source libraries', () => {
+  it('says that a TcOpen name comes from a library the command line can compile along', () => {
+    const plc = run(prog('t : TcoCore.TcoTask; i : ITcoObject;', ''))
+    expect(errors(plc)[0]).toBe('Unknown type "TcoTask". It comes from TcOpen (the TcoCore family of open-source libraries). The firstscan command compiles such a library together with your project when the library\'s own project is in the same repository')
+    expect(errors(plc)[1]).toMatch(/^Unknown type "ITcoObject"\. It comes from TcOpen/)
+  })
+})

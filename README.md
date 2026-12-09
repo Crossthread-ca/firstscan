@@ -49,6 +49,11 @@ line). `test` runs unit tests written for [TcUnit](https://tcunit.org): function
 code 1 when something is wrong and can print JSON (`--json`), so it fits into any build pipeline.
 Time is simulated, so a test that waits ten seconds for a timer finishes in milliseconds.
 
+A project that uses libraries which are projects themselves (your own, or open-source ones such as
+[TcOpen](https://github.com/TcOpenGroup/TcOpen)) is compiled together with them: the command reads the
+library references in the `.plcproj` and finds those projects in the same repository.
+[More about that](docs/LIBRARIES.md#library-projects).
+
 ## Gateway
 
 ![The gateway: a pump station with live values, setpoints and controls](docs/gateway.png)
@@ -151,6 +156,9 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 - Programs, function blocks, functions, methods, properties, actions, interfaces
 - `EXTENDS`, `IMPLEMENTS`, `ABSTRACT`, `THIS^`, `SUPER^`, `FB_init`
 - Structs, enums, arrays, strings, pointers, references, `VAR_IN_OUT`
+- Memory as bytes, laid out as TwinCAT lays it out: `MEMCPY`, `MEMSET`, `MEMCMP`, pointers that step
+  through an array or through the bytes of one variable, `__NEW` and `__DELETE`
+- `ANY` inputs, `__VARINFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`
 - Whole numbers that wrap at their real width; `REAL` at single precision
 - `TON`, `TOF`, `TP`, `R_TRIG`, `F_TRIG`, `CTU`, `CTD`, `CTUD`, `SR`, `RS` and their `LTIME` variants
 - The standard maths, selection, bit-shift, string and conversion functions
@@ -163,6 +171,13 @@ or add them to a TwinCAT project with *Add > Existing Item*.
   - Tc2_MC2: motion on a simulated axis. `MC_Power`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
     `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog` and the reading blocks move an `AXIS_REF` with a
     trapezoidal profile, without a drive or the NC
+  - Tc3_JsonXml: JSON. `FB_JsonSaxWriter`, `FB_JsonDomParser`, and `FB_JsonReadWriteDataType`, which
+    turns a structure into JSON and back
+  - Tc3_IotBase: MQTT. `FB_IotMqttClient` with its message queue, against a broker inside the
+    simulated PLC, so a program can publish and subscribe with no network
+  - Tc2_TcpIp: TCP and UDP sockets on a simulated network that two PLCs, or a test, can share
+- Library projects: a project is compiled together with the library projects it refers to, each
+  under its own namespace
 
 ![Motion in the playground: an axis moving there and back, position and velocity in the scope](docs/motion.png)
 
@@ -172,19 +187,21 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 Not supported yet:
 
 - Ladder, function block diagram, SFC and CFC (such objects are read, their bodies left empty)
-- Raw memory: `MEMCPY`, pointer arithmetic, a `UNION` that overlays its members
-- The Beckhoff libraries for communication and fieldbus: TCP/IP, MQTT, JSON, the event logger, EtherCAT
-  diagnostics, Modbus, files and the ADS blocks. The message for an unknown block says which library
-  it belongs to
+- A `UNION` that overlays its members (they are kept separate), turning a number into a pointer
+- Real connections: the MQTT broker and the network of the socket blocks are simulated inside the PLC
+- The event logger, XML, MQTT 5, TLS sockets, EtherCAT diagnostics, the drive library, Modbus, files
+  and the ADS blocks. The message for an unknown block says which library it belongs to
 - In motion: coupling and cams, jerk-limited and blended moves, following error
-- `ARRAY[*]`, `ANY`, several tasks
+- `ARRAY[*]`, several tasks
 - 64-bit whole numbers are exact only up to 2^53
 
-Measured against real code: the parser accepts 1,851 of the 1,857 Structured Text objects in ten public
-TwinCAT projects (Beckhoff's sample repositories, TcUnit, TcOpen). Whole projects mostly fail to compile
-for one reason: they use libraries FirstScan does not have, in these projects mainly TCP/IP, MQTT, JSON,
-building automation and the TcOpen framework. Code that is your own logic (sequences, state machines,
-calculations, motion with the standard blocks) is where it works today.
+Measured against real code: ten public repositories (Beckhoff's samples, TcUnit, TcOpen) hold 97 PLC
+projects. 52 of them compile without an error, and the 48 of those that have a program all run 300
+cycles without a fault. Among them are Beckhoff's JSON, MQTT and TCP/IP samples (the TCP client and
+server samples talk to each other on the simulated network) and 23 of the 42 projects of the TcOpen
+framework that build on its library projects. The other 45 mostly need what the list above names: the
+event logger, MQTT 5, TLS, EtherCAT and drive blocks, building automation. `scripts/corpus-compile.ts`
+repeats the measurement.
 
 Two deliberate differences from a real controller:
 
@@ -210,11 +227,12 @@ replacement for testing on the real controller before a machine moves.
 
 ## Roadmap
 
-- More libraries: the controller toolbox, JSON, MQTT against a built-in broker, the event logger feeding
-  the gateway's alarms, files
+- More libraries: the event logger feeding the gateway's alarms, the controller toolbox, XML, files
+- The simulated MQTT broker and network shown in the playground and the gateway, and a bridge from them
+  to a real broker and real sockets
+- Library projects in the playground, not only on the command line
 - Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
-- Library projects: compiling a project together with the library projects it refers to
-- `ARRAY[*]` and the array asserts of TcUnit
+- `ARRAY[*]`, a `UNION` that overlays its members, the array asserts of TcUnit
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
   instead of polling
 - Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy

@@ -41,9 +41,9 @@ ${refs.map(r => `    <PlaceholderReference Include="${r}">\n      <DefaultResolu
 }
 
 /** A line with two conveyors: the application, a library of its own, and the library that one builds on. */
-function workspace(edit: { core?: string; refs?: string[] } = {}): string {
+function workspace(edit: { core?: string; refs?: string[]; git?: boolean } = {}): string {
   const top = mkdtempSync(join(tmpdir(), 'firstscan-ws-'))
-  mkdirSync(join(top, '.git'))
+  if (edit.git !== false) mkdirSync(join(top, '.git'))
   project(join(top, 'libs'), 'Core', {
     FB_Timer2: `FUNCTION_BLOCK FB_Timer2\nVAR_INPUT bRun : BOOL; END_VAR\nVAR_OUTPUT nTicks : DINT; END_VAR\nIF bRun THEN nTicks := nTicks + Param.TICK; END_IF\nEND_FUNCTION_BLOCK`,
     Param: `VAR_GLOBAL CONSTANT\n  TICK : DINT := ${edit.core ?? '1'};\nEND_VAR`,
@@ -168,6 +168,19 @@ describe('library projects next to the project', () => {
     const broken = workspace({ refs: ['Tc3_Something'] })
     const r = run('check', join(broken, 'App'))
     expect(r.text).toMatch(/note: the project refers to a library FirstScan has no version of and found no project for: Tc3_Something/)
+  })
+
+  it('looks in the folder it was given when there is no repository', () => {
+    const top = workspace({ git: false })
+    // the whole folder: the libraries are found in it
+    const all = run('check', top)
+    expect(all.code).toBe(0)
+    expect(all.text.match(/library Core/g)?.length).toBe(2)
+    // only the project's own folder: its libraries lie outside what was given
+    const one = run('check', join(top, 'App'))
+    expect(one.code).toBe(1)
+    expect(one.text).toMatch(/Unknown type "FB_Conveyor"/)
+    expect(one.text).toMatch(/found no project for: Conveyors/)
   })
 
   it('checks every project of a folder, each with its own libraries', () => {

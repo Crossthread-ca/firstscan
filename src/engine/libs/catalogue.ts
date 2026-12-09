@@ -32,7 +32,8 @@ export function libraryHint(name: string): string {
   const n = name.toLowerCase()
   for (const [re, home] of PATTERNS) {
     if (!re.test(n)) continue
-    if (home.notBeckhoff) return ` It comes from ${home.library}, which FirstScan does not include`
+    // not built in, but open source: the command line compiles such a library with the project when it finds it
+    if (home.notBeckhoff) return ` It comes from ${home.library}. The firstscan command compiles such a library together with your project when the library's own project is in the same repository`
     return home.partly
       ? ` It belongs to Beckhoff's ${home.library} library. FirstScan has its own version of parts of that library, but not of this`
       : ` It belongs to Beckhoff's ${home.library} library, which FirstScan does not include`

@@ -8,6 +8,7 @@ import type {
 } from './ast'
 import { parseFile } from './parser'
 import { PRELUDE, PRELUDE_NAME, TCUNIT, TCUNIT_NAME } from './prelude'
+import { elementRef, stepPointer } from './bytes'
 import { librariesFor } from './libs'
 import { libraryHint } from './libs/catalogue'
 import {
@@ -16,6 +17,7 @@ import {
   type ArrayType, type Callable, type EnumType, type FbType, type Field, type Frame, type Getter, type IntType,
   type ItfInfo, type Obj, type PouInfo, type PropInfo, type RealType, type Setter, type StmtFn, type StringType,
   type StructType, type TimeType, type Type, type VarInfo,
+  sizeOf,
 } from './types'
 import { compileBuiltin, isBuiltin } from './builtins'
 
@@ -92,7 +94,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -285,7 +287,7 @@ export class Compiler {
           if (!ref.strLen) return ref.name === 'string' ? T.STRING : T.WSTRING
           const n = this.constInt(ref.strLen, file, 'A string length', undefined, consts)
           if (n === null) return T.STRING
-          if (n < 1 || n > 100000) { this.err(loc, `A string length must be between 1 and 100000, not ${n}`); return T.STRING }
+          if (n < 0 || n > 100000) { this.err(loc, `A string length must be between 0 and 100000, not ${n}`); return T.STRING }
           return strType(n, ref.name === 'wstring')
         }
         const el = ELEMENTARY[ref.name]
@@ -730,14 +732,14 @@ export class Compiler {
       if (pou.fbInit && pou.fbInit.inputs.length > 2) this.err(loc, `${pou.raw} needs start values for FB_init: ${v.raw} : ${pou.raw}(${pou.fbInit.inputs.slice(2).map(i => i.raw + ' := …').join(', ')});`)
       return this.defaultOf(v.type)
     }
-    if (d.ctorArgs) this.err(loc, `Only a function block with an FB_init method takes values in brackets`)
+    if (d.ctorArgs?.length) this.err(loc, `Only a function block with an FB_init method takes values in brackets`)
     if (d.init) return this.initOf(d.init, v.type, ctx)
     return this.defaultOf(v.type)
   }
 
   private bindInitArgs(pou: PouInfo, args: Arg[], ctx: Ctx, loc: Loc): ((fr: Frame, loc: Obj) => void) | null {
     const m = pou.fbInit
-    if (!m) { this.err(loc, `${pou.raw} has no FB_init method, so it takes no values in brackets`); return null }
+    if (!m) { if (args.length) this.err(loc, `${pou.raw} has no FB_init method, so it takes no values in brackets`); return null }
     const params = m.inputs.slice(2)
     const sets: ((fr: Frame, loc: Obj) => void)[] = []
     args.forEach((a, i) => {
@@ -1175,6 +1177,11 @@ export class Compiler {
         const wrap = wrapFor(to)
         const [lo, hi] = intRange(to)
         if (from.k === 'anyint') {
+          if (v.cv !== undefined && v.cv < 0 && !to.signed && v.cv >= -hi - 1) {
+            const stored = wrap(v.cv)
+            if (!silent) this.warn(loc, `${v.cv} is stored in ${to.name}, which has no negative numbers: it becomes ${stored}`)
+            return () => stored
+          }
           if (v.cv !== undefined && (v.cv < lo || v.cv > hi)) this.err(loc, `${v.cv} does not fit in ${to.name}, which holds ${lo} to ${to.bits === 64 ? (to.signed ? '9223372036854775807' : '18446744073709551615') : hi}`)
           return g
         }
@@ -1395,7 +1402,7 @@ export class Compiler {
         const need = (fr: Frame): Ref => {
           const r = g(fr)
           if (r === null || r === undefined) self.fault('A null pointer was followed with ^. Check it against 0 first. Note that AND evaluates both sides: use AND_THEN to guard a pointer')
-          return r
+          return elementRef(r, to, m => self.fault(m))
         }
         const agg = this.isAggregate(to) ? this.copier(to) : null
         return { r: 'val', t: to, get: fr => need(fr).v, set: agg ? (fr, x) => agg(need(fr).v, x) : (fr, x) => { need(fr).v = x }, ref: need, callable: to.k === 'fb' }
@@ -1730,9 +1737,35 @@ export class Compiler {
       // sText[i] reads one character code (0-based, as in TwinCAT)
       const ig = this.intExpr(e.idx[0], ctx, 'A string index')
       const g = o.get
-      return { r: 'val', t: T.BYTE, get: fr => { const s = g(fr) as string, i = ig(fr); return i >= 0 && i < s.length ? s.charCodeAt(i) & 0xff : 0 }, ro: 'Single characters of a string cannot be written in FirstScan. Build the string with CONCAT, LEFT and MID' }
+      const read = (fr: Frame) => { const s = g(fr) as string, i = ig(fr); return i >= 0 && i < s.length ? s.charCodeAt(i) & 0xff : 0 }
+      if (!o.set) return { r: 'val', t: T.BYTE, get: read, ro: o.ro ?? 'This string cannot be changed' }
+      // sText[i] := x replaces one character. Writing 0 ends the string there, as the zero byte does in memory.
+      const put = o.set, max = (o.t as StringType).len, self = this
+      return {
+        r: 'val', t: T.BYTE, get: read,
+        set: (fr, x) => {
+          const s = g(fr) as string, i = ig(fr)
+          if (i < 0 || i > max) self.fault(`Character ${i} was written, but ${src} has room for ${max} characters and the byte that ends it`)
+          if (i > s.length) return                 // behind the end of the text: nothing to see there
+          put(fr, x === 0 ? s.slice(0, i) : (s.slice(0, i) + String.fromCharCode(x & 0xff) + s.slice(i + 1)).slice(0, max))
+        },
+      }
     }
-    if (o.t.k === 'pointer') { this.err(loc, `${src} is a pointer. FirstScan does not do pointer arithmetic or p[i]. Use an ARRAY or a REFERENCE instead`); return this.bad() }
+    if (o.t.k === 'pointer') {
+      // p[i] is the i-th value after the one p points to. That only exists when p points into an array.
+      if (e.idx.length !== 1) { this.err(loc, `${src} is a pointer, so it takes one index`); return this.bad() }
+      const ig = this.intExpr(e.idx[0], ctx, 'An index'), pg = o.get, to = o.t.to, self = this
+      const size = Math.max(1, sizeOf(to))
+      const at = (fr: Frame): Ref => {
+        const p = pg(fr)
+        if (p === null || p === undefined) self.fault(`${src} is 0. Give it an address before using ${src}[…]`)
+        const i = ig(fr)
+        const moved = i === 0 ? p : stepPointer(elementRef(p, to, m => self.fault(m)), i * size, m => self.fault(m))!
+        return elementRef(moved, to, m => self.fault(m))
+      }
+      const agg = this.isAggregate(to) ? this.copier(to) : null
+      return { r: 'val', t: to, exact: true, get: fr => at(fr).v, set: agg ? (fr, x) => agg(at(fr).v, x) : (fr, x) => { at(fr).v = x }, ref: at }
+    }
     if (o.t.k !== 'array') { this.err(loc, `${src} is ${typeName(o.t)}, not an ARRAY, so it cannot be indexed with [ ]`); return this.bad() }
     const at = o.t as ArrayType
     if (e.idx.length !== at.dims.length) {
@@ -1866,6 +1899,15 @@ export class Compiler {
     const mismatch = (hint = ''): Val => {
       this.err(loc, `${op.toUpperCase()} does not work between ${typeName(lt)} and ${typeName(rt)}.${hint}`)
       return this.bad()
+    }
+    // a pointer moved by a number of bytes, as in TwinCAT. It has to stay inside an array.
+    if ((op === '+' || op === '-') && lt.k === 'pointer' && (rt.k === 'int' || rt.k === 'anyint')) {
+      const pg = l.get, ng = r.get, sign = op === '+' ? 1 : -1, self = this
+      return { r: 'val', t: lt, exact: true, get: fr => stepPointer(pg(fr), sign * ng(fr), m => self.fault(m)) }
+    }
+    if (op === '+' && rt.k === 'pointer' && (lt.k === 'int' || lt.k === 'anyint')) {
+      const pg = r.get, ng = l.get, self = this
+      return { r: 'val', t: rt, exact: true, get: fr => stepPointer(pg(fr), ng(fr), m => self.fault(m)) }
     }
 
     // ── logic ──
@@ -2121,10 +2163,14 @@ export class Compiler {
           pos++
           continue
         }
+        while (byPosition[pos] && seen.has(byPosition[pos].name)) pos++      // one already given by name is passed over
         p = byPosition[pos++]
         if (!p) { this.err(aloc, `${what} takes ${byPosition.length} value${byPosition.length === 1 ? '' : 's'}, but more were given`); if (a.value) this.expr(a.value, ctx); continue }
       }
-      if (seen.has(p.name)) this.err(aloc, `"${p.raw}" is given twice in this call`)
+      if (seen.has(p.name)) {
+        if (a.out && !a.value) continue          // "nErrId => " a second time, with nothing after it, is ignored as in TwinCAT
+        this.err(aloc, `"${p.raw}" is given twice in this call`)
+      }
       seen.add(p.name)
       const key = p.key
       if (p.section === 'var_output') {
@@ -2145,8 +2191,15 @@ export class Compiler {
       if (p.byRef) {
         const v = this.expr(a.value, ctx, true)
         if (v.t.k === 'error') continue
+        if (!v.ref && p.constant) {
+          // a VAR_IN_OUT CONSTANT also takes a value: it gets a place of its own for the call
+          if (!this.assignable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a value of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
+          const get = v.get, t = v.t
+          before.push((fr, dst) => { dst[key] = new Ref({ v: get(fr) }, 'v', t) })
+          continue
+        }
         if (!v.ref) { this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT or reference. It needs a variable, not a value or an expression`); continue }
-        if (!v.set && v.ro && p.section === 'var_in_out') this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
+        if (!v.set && v.ro && p.section === 'var_in_out' && !p.constant && !/ is an output of /.test(v.ro)) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
         if (!this.assignable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
         const ref = v.ref
         before.push((fr, dst) => { dst[key] = ref(fr) })

@@ -749,6 +749,102 @@ cbSize := 0;
 END_ACTION
 END_FUNCTION_BLOCK
 
+// ───────── a queue of byte blocks ─────────
+// As FB_StringRingBuffer, for any data: A_AddTail takes cbWrite bytes from pWrite, A_GetHead
+// and A_RemoveHead put the oldest entry at pRead (which has room for cbRead bytes).
+
+FUNCTION_BLOCK FB_MemRingBuffer
+VAR_INPUT
+    pWrite : POINTER TO BYTE;
+    cbWrite : UDINT;
+    pRead : POINTER TO BYTE;
+    cbRead : UDINT;
+    pBuffer : POINTER TO BYTE;
+    cbBuffer : UDINT;
+END_VAR
+VAR_OUTPUT
+    bOk : BOOL;
+    nCount : UDINT;
+    cbSize : UDINT;
+    cbReturn : UDINT;       // the length of the entry that was read, or that would have been
+END_VAR
+VAR
+    {attribute 'hide'} _r : LINT;
+END_VAR
+
+ACTION A_AddTail:
+bOk := FALSE;
+IF pBuffer <> 0 AND cbBuffer > 0 THEN
+    bOk := __FS_MRB_PUT(pWrite, cbWrite, cbBuffer);
+END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_GetHead:
+_r := __FS_MRB_HEAD(pRead, cbRead, FALSE);
+bOk := _r >= 0;
+IF _r >= 0 THEN cbReturn := LINT_TO_UDINT(_r); ELSE cbReturn := LINT_TO_UDINT(-_r - 1); END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_RemoveHead:
+_r := __FS_MRB_HEAD(pRead, cbRead, TRUE);
+bOk := _r >= 0;
+IF _r >= 0 THEN cbReturn := LINT_TO_UDINT(_r); ELSE cbReturn := LINT_TO_UDINT(-_r - 1); END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_Reset:
+bOk := __FS_SRB_RESET();
+nCount := 0;
+cbSize := 0;
+cbReturn := 0;
+END_ACTION
+END_FUNCTION_BLOCK
+
+TYPE E_EnumCmdType : (eEnumCmd_First := 0, eEnumCmd_Next, eEnumCmd_Abort); END_TYPE
+
+// Hands out a buffer in pieces of at most cbSize bytes: the first with eEnumCmd_First,
+// the following ones with eEnumCmd_Next, until bOk is FALSE.
+FUNCTION_BLOCK FB_MemBufferSplit
+VAR_INPUT
+    eCmd : E_EnumCmdType := eEnumCmd_First;
+    pBuffer : POINTER TO BYTE;
+    cbBuffer : UDINT;
+    cbSize : UDINT;
+END_VAR
+VAR_OUTPUT
+    bOk : BOOL;
+    pSegment : POINTER TO BYTE;
+    cbSegment : UDINT;
+    bEOS : BOOL;                // this was the last piece
+END_VAR
+VAR
+    {attribute 'hide'} _off : UDINT;
+END_VAR
+bOk := FALSE;
+IF pBuffer = 0 OR cbBuffer = 0 OR cbSize = 0 OR eCmd = eEnumCmd_Abort THEN
+    RETURN;
+END_IF
+IF eCmd = eEnumCmd_First THEN
+    _off := 0;
+ELSE
+    _off := _off + cbSegment;
+END_IF
+IF _off >= cbBuffer THEN
+    cbSegment := 0;
+    bEOS := TRUE;
+    RETURN;
+END_IF
+cbSegment := MIN(cbSize, cbBuffer - _off);
+pSegment := pBuffer + _off;
+bEOS := _off + cbSegment >= cbBuffer;
+bOk := TRUE;
+END_FUNCTION_BLOCK
+
 // ───────── a PID controller ─────────
 // G(s) = Kp * (1 + 1 / (Tn * s) + Tv * s / (1 + Td * s)). Times are in seconds.
 // The I part is off when fTn is 0, the D part when fTv is 0.

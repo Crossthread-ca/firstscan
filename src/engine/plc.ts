@@ -2,6 +2,8 @@
 
 import type { Diagnostic, VarSection } from './ast'
 import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
+import { brokerOf, moveBroker, type Broker } from './libs/mqtt'
+import { netOf, useNet, type Net } from './libs/tcpip'
 import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
@@ -30,6 +32,8 @@ export interface PlcOptions {
   startTime?: number
   /** Local time minus UTC in minutes, for the blocks that give local time. Default: this computer's. */
   utcOffsetMinutes?: number
+  /** The simulated network the socket blocks use. Give two PLCs the same one and they can reach each other. */
+  net?: Net
 }
 
 const MAX_ARRAY_CHILDREN = 2000
@@ -51,6 +55,9 @@ export class Plc {
   probes: InlineProbe[] = []
   private taskInfo: Obj | null = null
   private preScan: Callable[] = []
+  /** During an online change: which old struct, array or instance became which new one. */
+  private moved = new Map<any, any>()
+  private repoint: (() => void)[] = []
   private roots: Sym[] | null = null
 
   constructor(files: SourceFile[], opts: PlcOptions = {}) {
@@ -60,6 +67,7 @@ export class Plc {
     this.c = c
     c.R.epochMs = opts.startTime ?? Date.now()
     c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
+    if (opts.net) useNet(c, opts.net)
     try {
       c.compile(files)
     } catch (e) {
@@ -124,6 +132,12 @@ export class Plc {
     t.dctasktime = Math.round(this.timeMs * 1e6)
   }
 
+  /** The MQTT broker inside this PLC: listen to what the program publishes, or publish to it. */
+  get mqtt(): Broker { return brokerOf(this.c) }
+
+  /** The simulated network: connect to what the program listens on, or listen for it to connect. */
+  get net(): Net { return netOf(this.c) }
+
   /** Cold start: every variable back to its start value, clock at zero. */
   reset() {
     if (!this.ok) return
@@ -131,6 +145,8 @@ export class Plc {
     this.timeMs = 0
     this.fault = null
     this.log = []
+    brokerOf(this.c).clear()
+    netOf(this.c).closeAll(this.c)
     try { this.c.initStorage() } catch (e) { this.setFault(e) }
     this.afterInit()
     // symbol accessors read through the instances, which were rebuilt
@@ -318,6 +334,11 @@ export class Plc {
     this.log = old.log
     this.c.R.epochMs = old.c.R.epochMs
     this.c.R.tzMin = old.c.R.tzMin
+    moveBroker(old.c, this.c)
+    useNet(this.c, netOf(old.c))
+    netOf(this.c).reown(old.c, this.c)
+    this.moved = new Map()
+    this.repoint = []
     const oldGvls = new Map<string, Gvl>(old.c.gvls.map(g => [g.name, g]))
     for (const g of this.c.gvls) {
       const og = oldGvls.get(g.name)
@@ -332,6 +353,9 @@ export class Plc {
       if (!op || op.kind !== 'program' || !op.inst || !p.inst) continue
       this.adoptVars(p.allVars, p.inst, op.allVars, op.inst, p.raw, stats, old)
     }
+    for (const fix of this.repoint) fix()
+    this.moved = new Map()
+    this.repoint = []
     this.writeTaskInfo()
     return stats
   }
@@ -345,11 +369,16 @@ export class Plc {
 
   private adoptVars(vars: VarInfo[], obj: Obj, oldVars: VarInfo[], oldObj: Obj, path: string, stats: { kept: number; reinit: string[] }, old: Plc) {
     const oldByKey = new Map(oldVars.map(v => [v.key, v]))
+    this.moved.set(oldObj, obj)
     for (const v of vars) {
       const ov = oldByKey.get(v.key)
       if (!ov) continue // a new variable keeps its start value
       if (v.constant) continue
-      if (v.byRef || ov.byRef) continue // rebound on the next call
+      if (v.byRef || ov.byRef) {
+        // a REFERENCE TO keeps what it refers to; a VAR_IN_OUT is bound again on the next call anyway
+        if (v.byRef && ov.byRef) this.adoptValue({ k: 'ref', to: v.type }, obj, v.key, { k: 'ref', to: ov.type }, oldObj[ov.key], `${path}.${v.raw}`, { kept: 0, reinit: [] }, old)
+        continue
+      }
       if (this.initText(v).replace(/\s+/g, '') !== old.initText(ov).replace(/\s+/g, '')) {
         // its start value was edited: use the new one
         if (stats.reinit.length < 50) stats.reinit.push(`${path}.${v.raw}`)
@@ -378,15 +407,20 @@ export class Plc {
         return
       case 'struct':
         if (ot.k === 'struct' && ot.name === t.name && obj[key] && ov) {
+          this.moved.set(ov, obj[key])
           for (const f of t.fields) { const of = ot.byName.get(f.name); if (of) this.adoptValue(f.type, obj[key], f.name, of.type, ov[of.name], `${path}.${f.raw}`, stats, old) }
         } else drop()
         return
       case 'fb':
-        if (ot.k === 'fb' && ot.name === t.name && obj[key] && ov) this.adoptVars(t.pou.allVars, obj[key], ot.pou.allVars, ov, path, stats, old)
-        else drop()
+        if (ot.k === 'fb' && ot.name === t.name && obj[key] && ov) {
+          this.adoptVars(t.pou.allVars, obj[key], ot.pou.allVars, ov, path, stats, old)
+          // what a library keeps for the instance outside its variables (a queue, a connection) comes along
+          if (ov.__native !== undefined) obj[key].__native = ov.__native
+        } else drop()
         return
       case 'array':
         if (ot.k === 'array' && ot.dims.length === t.dims.length && obj[key] && ov) {
+          this.moved.set(ov, obj[key])
           if (t.dims.length === 1) {
             const lo = Math.max(t.dims[0].lo, ot.dims[0].lo), hi = Math.min(t.dims[0].hi, ot.dims[0].hi)
             for (let i = lo; i <= hi; i++) this.adoptValue(t.elem, obj[key], i - t.dims[0].lo, ot.elem, ov[i - ot.dims[0].lo], `${path}[${i}]`, stats, old)
@@ -396,8 +430,19 @@ export class Plc {
         } else drop()
         return
       default:
-        // pointers and interface references pointed into the old memory
-        if (ov !== null) drop()
+        // A pointer or an interface variable pointed into the old program. Once everything has been
+        // matched up, it is pointed at the same thing in the new one.
+        if (ov === null || ov === undefined) return
+        if (t.k !== 'itf' && t.k !== 'pointer' && t.k !== 'ref') { drop(); return }
+        this.repoint.push(() => {
+          if (ov instanceof Ref) {
+            const o = this.moved.get(ov.o)
+            if (o && ov.k in o) { obj[key] = new Ref(o, ov.k, ov.t); stats.kept++ } else drop()
+          } else {
+            const o = typeof ov === 'object' ? this.moved.get(ov) : undefined
+            if (o) { obj[key] = o; stats.kept++ } else drop()
+          }
+        })
     }
   }
 }

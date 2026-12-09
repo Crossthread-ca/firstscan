@@ -5,9 +5,10 @@
 interface Home { library: string; partly?: boolean; notBeckhoff?: boolean }
 
 const PATTERNS: [RegExp, Home][] = [
-  [/^(fb_socket|fb_clientserverconnection$|fb_serverclientconnection$|fb_tlssocket|t_hsocket$|t_hserver$|e_socket|esocket_|eaccept_|f_createserverhnd$|hsocket_to_string$|st_tls|st_sockaddr|tcpads_|connect_mode_|default_tls|listen_mode_)/, { library: 'Tc2_TcpIp (TF6310, TCP/IP)' }],
-  [/^(fb_iot|tciotmqtt|st_iot|e_iot)/, { library: 'Tc3_IotBase (TF6701, MQTT and other IoT protocols)' }],
-  [/^(fb_json|fb_xml|fb_jwt|sjsonvalue$|sxmlnode$|sxmlattribute$|sxmliterator$|ejsonvalue|sjsoniterator$)/, { library: 'Tc3_JsonXml' }],
+  [/^(_?internals_tco|tco|itco|etco)/, { library: 'TcOpen (the TcoCore family of open-source libraries)', notBeckhoff: true }],
+  [/^(fb_socket|fb_clientserverconnection$|fb_serverclientconnection$|fb_tlssocket|t_hsocket$|t_hserver$|e_socket|esocket_|eaccept_|f_createserverhnd$|hsocket_to_string$|st_tls|st_sockaddr|tcpads_|connect_mode_|default_tls|listen_mode_)/, { library: 'Tc2_TcpIp (TF6310, TCP/IP)', partly: true }],
+  [/^(fb_iot|tciotmqtt|st_iot|e_iot)/, { library: 'Tc3_IotBase (TF6701, MQTT and other IoT protocols)', partly: true }],
+  [/^(fb_json|fb_xml|fb_jwt|sjsonvalue$|sxmlnode$|sxmlattribute$|sxmliterator$|ejsonvalue|sjsoniterator$)/, { library: 'Tc3_JsonXml', partly: true }],
   [/^(fb_tcmessage|fb_tcalarm|fb_tcsourceinfo|fb_tcevent|fb_tcarguments|fb_listenerbase|fb_requesteventtext|fb_asyncstrresult|tcevententry$|tceventseverity$|tceventconfirmationstate$|tc_events$|tc_event_classes$|i_tcmessage$|i_tcarguments$|i_tcsourceinfo$|i_tceventbase$)/, { library: 'Tc3_EventLogger' }],
   [/^(fb_ctrl_|e_ctrl_|st_ctrl_|ectrl_)/, { library: 'Tc2_ControllerToolbox (TF4100, controller toolbox)' }],
   [/^(fb_ec|st_ec|e_ec|f_convslavestatetostring$|f_ecgetlinklasterror)/, { library: 'Tc2_EtherCAT', partly: true }],
@@ -23,7 +24,6 @@ const PATTERNS: [RegExp, Home][] = [
   [/^(fb_pmi|fb_pwrmon|fb_cma_|fb_cm_|fb_alg_|fb_ana_|fb_fir|fb_iir|fb_flt_)/, { library: 'one of the measurement and filter libraries (power monitoring, condition monitoring, analytics, filter)' }],
   [/^(fb_vn_|itcvn|f_vn_|etcvn|fb_bv_)/, { library: 'Tc3_Vision (TF7xxx)' }],
   [/^(fb_hyd|fb_mcth|axis_ref_bkplcmc$)/, { library: 'Tc2_Hydraulics (TF5810)' }],
-  [/^(_?internals_tco|tco|itco|etco)/, { library: 'TcOpen (the TcoCore family of open-source libraries)', notBeckhoff: true }],
   [/^(fb_testcasebase$|tc3_plctestframework$|f_calltestcontroller$)/, { library: 'a test framework other than TcUnit', notBeckhoff: true }],
 ]
 

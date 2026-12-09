@@ -4,6 +4,9 @@
 import type { Arg, Loc } from './ast'
 import type { Compiler, Ctx, Val } from './compiler'
 import { NATIVES } from './libs/natives'
+import { JSON_NATIVES } from './libs/json'
+import { MQTT_NATIVES } from './libs/mqtt'
+import { NET_NATIVES } from './libs/tcpip'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
@@ -157,10 +160,6 @@ function logFn(name: string, kind: 's' | 'd' | 'f'): Def {
   }
 }
 
-const unsupported = (name: string, why: string): Def => ({
-  params: [], variadic: true, lazy: true,
-  impl: (c, _a, _ctx, loc) => { c.err(loc, `${name} is not available in FirstScan. ${why}`); return c.bad() },
-})
 
 const DEFS: Record<string, Def> = {
   abs: {
@@ -336,16 +335,43 @@ const DEFS: Record<string, Def> = {
       })
     },
   },
-  memcpy: unsupported('MEMCPY', 'It copies raw memory, which does not exist here. Assign the variable instead: structs and arrays copy with :='),
-  memset: unsupported('MEMSET', 'It writes raw memory, which does not exist here. Use a FOR loop or assign an empty struct'),
-  memmove: unsupported('MEMMOVE', 'It copies raw memory, which does not exist here. Assign the variable instead'),
-  memcmp: unsupported('MEMCMP', 'It compares raw memory, which does not exist here. Compare the members instead'),
-  __new: unsupported('__NEW', 'Dynamic memory is not simulated. Declare the instance in VAR instead'),
-  __delete: unsupported('__DELETE', 'Dynamic memory is not simulated'),
+  // __NEW(type) makes one value and gives a pointer to it; __NEW(type, n) makes n in a row.
+  __new: {
+    params: ['type', 'n'], lazy: true,
+    impl: (c, _a, ctx, loc, raw) => {
+      if (raw.length < 1 || raw.length > 2 || !raw[0].value) { c.err(loc, '__NEW takes a type, and optionally how many: __NEW(INT) or __NEW(INT, 10)'); return c.bad() }
+      const r = c.resolve(raw[0].value, { ...ctx, noProbe: true })
+      if (r.r !== 'type') { c.err(loc, '__NEW takes a type first, like __NEW(INT) or __NEW(ST_Record, 10)'); return c.bad() }
+      const t = r.t
+      if (t.k === 'error') return c.bad()
+      if (t.k === 'fb') { c.err(loc, '__NEW of a function block is not available in FirstScan. Declare the instance in VAR instead'); return c.bad() }
+      const make = c.defaultOf(t)
+      if (raw.length === 1) return val({ k: 'pointer', to: t }, () => new Ref({ v: make() }, 'v', t))
+      const n = c.expr(raw[1].value!, ctx)
+      if (n.t.k === 'error') return c.bad()
+      if (!isIntLike(n.t)) { c.err(loc, `__NEW needs a whole number for how many, but it was given ${typeName(n.t)}`); return c.bad() }
+      const count = n.get
+      return val({ k: 'pointer', to: t }, fr => {
+        const k = count(fr)
+        if (k < 1 || k > 1_000_000) c.fault(`__NEW was asked for ${k} elements. It gives between 1 and 1,000,000`)
+        return new Ref(Array.from({ length: k }, () => make()), 0, t)
+      })
+    },
+  },
+  // __DELETE(p) lets go of what __NEW gave and sets the pointer to 0.
+  __delete: {
+    params: ['p'],
+    impl: (c, a, _ctx, loc) => {
+      if (a[0].t.k === 'error') return c.bad()
+      if (a[0].t.k !== 'pointer' || !a[0].set) { c.err(loc, '__DELETE takes a pointer variable'); return c.bad() }
+      const set = a[0].set
+      return val(T.BOOL, fr => { set(fr, null); return true })
+    },
+  },
 }
 DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
 // the native parts of the libraries in ./libs
-Object.assign(DEFS, NATIVES)
+Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES)
 
 const CONV_SRC = new Set(Object.keys(ELEMENTARY))
 function convTarget(name: string): Type | null {
@@ -360,7 +386,7 @@ export function isBuiltin(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(DEFS, name) || convTarget(name) !== null
 }
 
-export function builtinNames(): string[] { return Object.keys(DEFS).filter(n => !n.startsWith('__') && !n.startsWith('mem')) }
+export function builtinNames(): string[] { return Object.keys(DEFS).filter(n => !n.startsWith('__')) }
 
 function parseNum(s: string): number {
   const t = s.trim().replace(/_/g, '')
@@ -463,7 +489,10 @@ export function compileBuiltin(c: Compiler, name: string, args: Arg[], ctx: Ctx,
       const i = def.params.indexOf(a.name)
       if (i < 0) { c.err({ ...a.loc, file: ctx.file }, `${NAME} has no input "${a.name}". Its inputs are: ${def.params.join(', ').toUpperCase()}`); if (a.value) c.expr(a.value, ctx); continue }
       ordered[i] = a
-    } else ordered[pos++] = a
+    } else {
+      while (ordered[pos]) pos++           // a value without a name takes the next input not given by name
+      ordered[pos++] = a
+    }
   }
   const want = def.min ?? def.params.length
   const have = ordered.filter(a => a && a.value).length

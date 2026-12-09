@@ -7,6 +7,7 @@
 
 import type { Arg, Loc } from '../ast'
 import type { Compiler, Ctx, Val } from '../compiler'
+import { reach, readAt, writeAt } from '../bytes'
 import { Ref, T, isIntLike, isNum, strType, typeName, type Frame, type Obj, type Type } from '../types'
 
 type Impl = (c: Compiler, a: Val[], ctx: Ctx, loc: Loc, raw: Arg[]) => Val
@@ -30,7 +31,7 @@ function fits(c: Compiler, v: Val, kind: string, loc: Loc, name: string): boolea
 }
 
 /** A native function. `kinds` has one letter per parameter (see WHAT; x = anything). */
-function fn(name: string, params: string[], kinds: string, ret: Type, f: (fr: Frame, c: Compiler, ...x: any[]) => any, min?: number): NativeDef {
+export function fn(name: string, params: string[], kinds: string, ret: Type, f: (fr: Frame, c: Compiler, ...x: any[]) => any, min?: number): NativeDef {
   return {
     params, min, variadic: min !== undefined,
     impl: (c, a, _ctx, loc) => {
@@ -48,6 +49,13 @@ function fn(name: string, params: string[], kinds: string, ret: Type, f: (fr: Fr
       return { r: 'val', t: ret, get, exact: true }
     },
   }
+}
+
+/** What a native part keeps for one function block instance. It lives on the instance, so that it
+ *  goes away on a reset and follows the instance through an online change. */
+export function native<S>(self: Obj, make: () => S): S {
+  if (self.__native === undefined) self.__native = make()
+  return self.__native as S
 }
 
 // ───────── numbers as text ─────────
@@ -178,13 +186,9 @@ export function formatString(fmt: string, args: Obj[]): { out: string; err: numb
 // byte for the end of the string and four for its size, as in the buffer it stands in for.
 
 interface Ring { items: string[]; bytes: number; last: string }
-const rings = new WeakMap<object, Ring>()
-const ring = (fr: Frame): Ring => {
-  let r = rings.get(fr.self)
-  if (!r) { r = { items: [], bytes: 0, last: '' }; rings.set(fr.self, r) }
-  return r
-}
+const ring = (fr: Frame): Ring => native(fr.self, () => ({ items: [], bytes: 0, last: '' }))
 const cost = (s: string) => s.length + 5
+interface MemRing { items: number[][]; bytes: number }
 
 // ───────── the functions ─────────
 
@@ -197,6 +201,63 @@ export const NATIVES: Record<string, NativeDef> = {
   dword_to_binstr: radixStr('DWORD_TO_BINSTR', 32, 2, false), lword_to_binstr: radixStr('LWORD_TO_BINSTR', 64, 2, false),
   byte_to_octstr: radixStr('BYTE_TO_OCTSTR', 8, 8, false), word_to_octstr: radixStr('WORD_TO_OCTSTR', 16, 8, false),
   dword_to_octstr: radixStr('DWORD_TO_OCTSTR', 32, 8, false), lword_to_octstr: radixStr('LWORD_TO_OCTSTR', 64, 8, false),
+
+  // Memory. Here a pointer names a variable or a place in an array, and these work on the bytes
+  // those would have in a controller. Reaching past the end stops the program instead of
+  // touching whatever lies next to it.
+  memcpy: fn('MEMCPY', ['destaddr', 'srcaddr', 'n'], 'ppi', T.UDINT, (_fr, c, dest: any, src: any, n: number) => {
+    writeAt(dest, readAt(src, n, m => c.fault('MEMCPY: ' + m)), m => c.fault('MEMCPY: ' + m))
+    return Math.max(0, n)
+  }),
+  memmove: fn('MEMMOVE', ['destaddr', 'srcaddr', 'n'], 'ppi', T.UDINT, (_fr, c, dest: any, src: any, n: number) => {
+    writeAt(dest, readAt(src, n, m => c.fault('MEMMOVE: ' + m)), m => c.fault('MEMMOVE: ' + m))
+    return Math.max(0, n)
+  }),
+  memset: fn('MEMSET', ['destaddr', 'fillbyte', 'n'], 'pii', T.UDINT, (_fr, c, dest: any, fill: number, n: number) => {
+    if (n > 0) writeAt(dest, new Array<number>(n).fill(fill & 0xff), m => c.fault('MEMSET: ' + m))
+    return Math.max(0, n)
+  }),
+  memcmp: fn('MEMCMP', ['pbuf1', 'pbuf2', 'n'], 'ppi', T.DINT, (_fr, c, p1: any, p2: any, n: number) => {
+    const a = readAt(p1, n, m => c.fault('MEMCMP: ' + m)), b = readAt(p2, n, m => c.fault('MEMCMP: ' + m))
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+    return 0
+  }),
+
+  // the bytes at a pointer as hexadecimal text: '34 12 CF BE'. At most 85 bytes; a dot marks that there were more.
+  data_to_hexstr: fn('DATA_TO_HEXSTR', ['pdata', 'cbdata', 'blocase'], 'pib', STR255, (_fr, c, p: any, n: number, lo: boolean) => {
+    if (!(p instanceof Ref) || n <= 0) return ''
+    const bytes = readAt(p, Math.min(n, 85), m => c.fault('DATA_TO_HEXSTR: ' + m))
+    const text = bytes.map(b => b.toString(16).padStart(2, '0')).join(' ')
+    return (lo ? text : text.toUpperCase()) + (n > 85 ? '.' : '')
+  }, 2),
+  // copies a string through pointers; FALSE when it had to be cut to fit
+  strncpy: fn('STRNCPY', ['pdst', 'psrc', 'ndstsize'], 'ppi', T.BOOL, (_fr, _c, dst: any, src: any, size: number) => {
+    if (!(dst instanceof Ref) || !(src instanceof Ref) || typeof src.v !== 'string' || typeof dst.v !== 'string' || size < 1) return false
+    const text = src.v as string
+    dst.v = text.slice(0, size - 1)
+    return text.length < size
+  }),
+
+  // FB_MemRingBuffer: a queue of byte blocks. An entry costs its length plus four bytes for its size.
+  __fs_mrb_put: fn('__FS_MRB_PUT', ['p', 'n', 'cb'], 'pii', T.BOOL, (fr, c, p: any, n: number, cb: number) => {
+    const r = native<MemRing>(fr.self, () => ({ items: [], bytes: 0 }))
+    if (!(p instanceof Ref) || n < 1 || r.bytes + n + 4 > cb) return false
+    r.items.push(readAt(p, Math.min(n, reach(p)), m => c.fault('FB_MemRingBuffer: ' + m)))
+    r.bytes += n + 4
+    return true
+  }),
+  // the oldest entry into the buffer at p: its length, or minus the length (and one) when p has no room for it
+  __fs_mrb_head: fn('__FS_MRB_HEAD', ['p', 'n', 'remove'], 'pib', T.LINT, (fr, c, p: any, n: number, remove: boolean) => {
+    const r = native<MemRing>(fr.self, () => ({ items: [], bytes: 0 }))
+    const head = r.items[0]
+    if (!head) return -1
+    if (!(p instanceof Ref) || head.length > n || head.length > reach(p)) return -head.length - 1
+    writeAt(p, head, m => c.fault('FB_MemRingBuffer: ' + m))
+    if (remove) { r.items.shift(); r.bytes -= head.length + 4 }
+    return head.length
+  }),
+  __fs_mrb_count: fn('__FS_MRB_COUNT', [], '', T.UDINT, fr => native<MemRing>(fr.self, () => ({ items: [], bytes: 0 })).items.length),
+  __fs_mrb_size: fn('__FS_MRB_SIZE', [], '', T.UDINT, fr => native<MemRing>(fr.self, () => ({ items: [], bytes: 0 })).bytes),
 
   len2: fn('LEN2', ['pstring'], 'p', T.UDINT, (_fr, _c, p: any) => (p instanceof Ref && typeof p.v === 'string' ? p.v.length : 0)),
 
@@ -238,7 +299,7 @@ export const NATIVES: Record<string, NativeDef> = {
   __fs_formaterr: fn('__FS_FORMATERR', ['fmt', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'a10'], 'sxxxxxxxxxx', T.UDINT,
     (_fr, _c, fmt: string, ...args: Obj[]) => formatString(fmt, args).err, 1),
 
-  __fs_srb_reset: fn('__FS_SRB_RESET', [], '', T.BOOL, fr => { rings.delete(fr.self); return true }),
+  __fs_srb_reset: fn('__FS_SRB_RESET', [], '', T.BOOL, fr => { fr.self.__native = undefined; return true }),
   __fs_srb_put: fn('__FS_SRB_PUT', ['s', 'cb', 'overwrite'], 'sib', T.BOOL, (fr, _c, s: string, cb: number, overwrite: boolean) => {
     const r = ring(fr), need = cost(s)
     if (need > cb) return false

@@ -603,16 +603,17 @@ describe('names from libraries FirstScan does not have', () => {
   const first = (src: string) => errors(run(src))[0]
 
   it('says which library an unknown block belongs to', () => {
-    expect(first(prog('s : FB_SocketSend;', ''))).toBe('Unknown type "FB_SocketSend". It belongs to Beckhoff\'s Tc2_TcpIp (TF6310, TCP/IP) library, which FirstScan does not include')
-    expect(first(prog('c : FB_IotMqttClient;', ''))).toMatch(/Tc3_IotBase/)
+    expect(first(prog('a : FB_TcAlarm;', ''))).toBe('Unknown type "FB_TcAlarm". It belongs to Beckhoff\'s Tc3_EventLogger library, which FirstScan does not include')
+    expect(first(prog('s : FB_TlsSocketConnect;', ''))).toMatch(/Tc2_TcpIp \(TF6310, TCP\/IP\) library\. FirstScan has its own version of parts/)
+    expect(first(prog('c : FB_IotMqtt5Client;', ''))).toMatch(/Tc3_IotBase/)
     expect(first(prog('p : FB_CTRL_PID;', ''))).toMatch(/Tc2_ControllerToolbox/)
-    expect(first(prog('j : FB_JsonSaxWriter;', ''))).toMatch(/Tc3_JsonXml/)
+    expect(first(prog('j : FB_XmlDomParser;', ''))).toMatch(/Tc3_JsonXml library\. FirstScan has its own version of parts/)
     expect(first(prog('x : DINT;', 'x := ADSREAD(1);'))).toMatch(/Unknown name "ADSREAD"\. It belongs to Beckhoff's Tc2_System library\. FirstScan has its own version of parts of that library, but not of this/)
   })
 
   it('says so when a library is there but the block is not', () => {
     expect(first(prog('g : MC_GearIn;', ''))).toBe('Unknown type "MC_GearIn". It belongs to Beckhoff\'s Tc2_MC2 library. FirstScan has its own version of parts of that library, but not of this')
-    expect(first(prog('b : FB_MemRingBuffer;', ''))).toMatch(/Tc2_Utilities library\. FirstScan has its own version of parts/)
+    expect(first(prog('b : FB_HashTableCtrl;', ''))).toMatch(/Tc2_Utilities library\. FirstScan has its own version of parts/)
   })
 
   it('still offers a correction for an ordinary typo', () => {
@@ -623,5 +624,699 @@ describe('names from libraries FirstScan does not have', () => {
   it('explains a clash between a type of the project and the library', () => {
     const plc = run('TYPE TIMESTRUCT : STRUCT a : INT; END_STRUCT END_TYPE\n' + prog('t : TIMESTRUCT; lt : FB_LocalSystemTime;', 'lt(bEnable := TRUE);'))
     expect(errors(plc)[0]).toMatch(/^This project declares "TIMESTRUCT", which the built-in library \(Tc2_Utilities\) also declares/)
+  })
+})
+
+// ───────── JSON ─────────
+
+describe('JSON: Tc3_JsonXml', () => {
+  it('writes a document piece by piece', () => {
+    const plc = good(prog('w : FB_JsonSaxWriter; s : STRING(255); n : UDINT; f : REAL := 42.42; b : ARRAY[0..2] OF BYTE := [1, 2, 255];', `
+      w.StartObject();
+      w.AddKey('name'); w.AddString('pump "A"');
+      w.AddKeyNumber('starts', 12);
+      w.AddKeyBool('running', TRUE);
+      w.AddKeyLreal('flow', 87.5);
+      w.AddKey('whole'); w.AddLreal(3.0);
+      w.AddKey('temp'); w.AddReal(f);
+      w.AddKeyNull('fault');
+      w.AddKeyDateTime('since', DT#2017-04-04-12:42:42);
+      w.AddKey('levels'); w.StartArray(); w.AddDint(-1); w.AddUdint(2); w.AddLint(3); w.EndArray();
+      w.AddKey('raw'); w.AddRawObject('{"a":1}');
+      w.AddKey('hex'); w.AddHexBinary(ADR(b), SIZEOF(b));
+      w.AddKey('b64'); w.AddBase64(ADR(b), SIZEOF(b));
+      w.AddKey('empty'); w.StartObject(); w.EndObject();
+      w.EndObject();
+      s := w.GetDocument();
+      n := w.GetDocumentLength();`))
+    const text = v(plc, 'MAIN.s')
+    expect(text).toBe('{"name":"pump \\"A\\"","starts":12,"running":true,"flow":87.5,"whole":3.0,"temp":42.41999816894531,"fault":null,"since":"2017-04-04T12:42:42","levels":[-1,2,3],"raw":{"a":1},"hex":"0102FF","b64":"AQL/","empty":{}}')
+    expect(v(plc, 'MAIN.n')).toBe(text.length)
+    expect(JSON.parse(text).levels).toEqual([-1, 2, 3])
+  })
+
+  it('gives a long document through CopyDocument only', () => {
+    const plc = good(prog('w : FB_JsonSaxWriter; short : STRING(255); long : STRING(2000); small : STRING(50); n1, n2 : UDINT; i : INT; hr : HRESULT;', `
+      w.ResetDocument();
+      w.StartArray();
+      FOR i := 1 TO 100 DO w.AddDint(i * 1000); END_FOR
+      w.EndArray();
+      short := w.GetDocument(hrErrorCode => hr);
+      n1 := w.CopyDocument(long, SIZEOF(long));
+      n2 := w.CopyDocument(small, SIZEOF(small));`))
+    const long = v(plc, 'MAIN.long')
+    expect(v(plc, 'MAIN.short')).toBe('')
+    expect(v(plc, 'MAIN.hr')).toBeLessThan(0)
+    expect(JSON.parse(long)).toHaveLength(100)
+    expect(v(plc, 'MAIN.n1')).toBe(long.length + 1)        // the length with the end byte
+    expect([v(plc, 'MAIN.n2'), v(plc, 'MAIN.small')]).toEqual([0, ''])
+  })
+
+  it('cuts decimals when told to, and starts again after a reset', () => {
+    const plc = good(prog('w : FB_JsonSaxWriter; a, b : STRING(255);', `
+      w.SetMaxDecimalPlaces(2);
+      w.StartArray(); w.AddLreal(3.14159); w.AddLreal(2.0); w.AddLreal(0.001); w.AddLreal(-1.999); w.EndArray();
+      a := w.GetDocument();
+      w.ResetDocument();
+      w.AddString('again');
+      b := w.GetDocument();`))
+    expect(v(plc, 'MAIN.a')).toBe('[3.14,2.0,0.0,-1.99]')
+    expect(v(plc, 'MAIN.b')).toBe('"again"')
+  })
+
+  it('writes with line breaks and indentation', () => {
+    const plc = good(prog('w, one : FB_JsonSaxPrettyWriter; s, t : STRING(255);', `
+      w.StartObject();
+      w.AddKeyString('name', 'pump');
+      w.AddKey('levels'); w.StartArray(); w.AddDint(1); w.AddDint(2); w.EndArray();
+      w.AddKey('none'); w.StartArray(); w.EndArray();
+      w.EndObject();
+      s := w.GetDocument();
+      one.SetFormatOptions(eFormatSingleLineArray); one.SetIndent(32, 2);
+      one.StartObject(); one.AddKey('levels'); one.StartArray(); one.AddDint(1); one.AddDint(2); one.EndArray(); one.EndObject();
+      t := one.GetDocument();`))
+    expect(v(plc, 'MAIN.s')).toBe('{\n    "name": "pump",\n    "levels": [\n        1,\n        2\n    ],\n    "none": []\n}')
+    expect(v(plc, 'MAIN.t')).toBe('{\n  "levels": [1, 2]\n}')
+  })
+
+  it('reads a document and finds what is in it', () => {
+    const plc = good(prog(`p : FB_JsonDomParser; doc, pump, flow, levels, missing : SJsonValue; sJson : STRING(255) := '{"pump":{"name":"P-101A","flow":87.5,"starts":12,"running":true,"spare":null},"levels":[10,20.5,"high"]}';
+      name : STRING; f : LREAL; n : DINT; run, isInt, isDbl, hasFlow, isNull : BOOL; size : UDINT; second : LREAL; third : STRING; path : STRING; kind : EJsonType;`, `
+      doc := p.ParseDocument(sJson);
+      pump := p.FindMember(doc, 'pump');
+      name := p.GetString(p.FindMember(pump, 'name'));
+      flow := p.FindMember(pump, 'flow');
+      f := p.GetDouble(flow);
+      isDbl := p.IsDouble(flow); isInt := p.IsInt(p.FindMember(pump, 'starts'));
+      n := p.GetInt(p.FindMember(pump, 'starts'));
+      run := p.GetBool(p.FindMember(pump, 'running'));
+      isNull := p.IsNull(p.FindMember(pump, 'spare'));
+      hasFlow := p.HasMember(pump, 'flow');
+      missing := p.FindMember(pump, 'nothing');
+      levels := p.FindMember(doc, 'levels');
+      size := p.GetArraySize(levels);
+      second := p.GetDouble(p.GetArrayValueByIdx(levels, 1));
+      third := p.GetString(p.GetArrayValueByIdx(levels, 2));
+      path := p.GetString(p.FindMemberPath(doc, 'pump/name'));
+      kind := p.GetType(levels);`))
+    expect([v(plc, 'MAIN.name'), v(plc, 'MAIN.f'), v(plc, 'MAIN.n'), v(plc, 'MAIN.run')]).toEqual(['P-101A', 87.5, 12, true])
+    expect([v(plc, 'MAIN.isDbl'), v(plc, 'MAIN.isInt'), v(plc, 'MAIN.isNull'), v(plc, 'MAIN.hasFlow')]).toEqual([true, true, true, true])
+    expect(v(plc, 'MAIN.missing')).toBe(0)
+    expect([v(plc, 'MAIN.size'), v(plc, 'MAIN.second'), v(plc, 'MAIN.third'), v(plc, 'MAIN.path')]).toEqual([3, 20.5, 'high', 'P-101A'])
+    expect(v(plc, 'MAIN.kind')).toBe(4)
+    expect(v(plc, 'MAIN.doc')).not.toBe(0)
+  })
+
+  it('walks the members of an object and the values of an array', () => {
+    const plc = good(prog(`p : FB_JsonDomParser; doc, arr : SJsonValue; it, itEnd : SJsonIterator; ai, aiEnd : SJsonAIterator; names : STRING; sum : DINT; guard : INT;`, `
+      doc := p.ParseDocument('{"a":1,"b":2,"list":[10,20,30]}');
+      it := p.MemberBegin(doc); itEnd := p.MemberEnd(doc);
+      WHILE it <> itEnd AND guard < 20 DO
+        names := CONCAT(names, p.GetMemberName(it));
+        IF p.IsInt(p.GetMemberValue(it)) THEN sum := sum + p.GetInt(p.GetMemberValue(it)); END_IF
+        it := p.NextMember(it); guard := guard + 1;
+      END_WHILE
+      arr := p.FindMember(doc, 'list');
+      ai := p.ArrayBegin(arr); aiEnd := p.ArrayEnd(arr);
+      WHILE ai <> aiEnd AND guard < 40 DO
+        sum := sum + p.GetInt(p.GetArrayValue(ai));
+        ai := p.NextArray(ai); guard := guard + 1;
+      END_WHILE`))
+    expect(v(plc, 'MAIN.names')).toBe('ablist')
+    expect(v(plc, 'MAIN.sum')).toBe(63)
+  })
+
+  it('builds and changes a document', () => {
+    const plc = good(prog(`p : FB_JsonDomParser; doc, arr, obj : SJsonValue; s : STRING(255); long : STRING(500); n : UDINT; ok : BOOL; bad : SJsonValue;`, `
+      doc := p.NewDocument();
+      p.AddBoolMember(doc, 'TestBool', TRUE);
+      p.AddIntMember(doc, 'TestInt', 42);
+      p.AddDoubleMember(doc, 'TestDouble', 42.42);
+      p.AddStringMember(doc, 'TestString', 'Test');
+      p.AddDateTimeMember(doc, 'When', DT#2018-11-22-12:12:00);
+      arr := p.AddArrayMember(doc, 'TestArray', 0);
+      p.PushbackIntValue(arr, 1); p.PushbackStringValue(arr, 'two'); p.PushbackDoubleValue(arr, 3.0);
+      obj := p.AddObjectMember(doc, 'Child');
+      p.AddJsonMember(obj, 'Raw', '{"x":[1,2]}');
+      p.AddNullMember(obj, 'Gone');
+      ok := p.RemoveMemberByName(obj, 'Gone');
+      p.SetInt(p.FindMember(doc, 'TestInt'), 43);
+      p.SetString(p.FindMember(doc, 'TestString'), 'changed');
+      s := p.GetJson(obj);
+      n := p.CopyDocument(long, SIZEOF(long));
+      bad := p.ParseDocument('{"broken":');`))
+    expect(v(plc, 'MAIN.s')).toBe('{"Raw":{"x":[1,2]}}')
+    expect(JSON.parse(v(plc, 'MAIN.long'))).toEqual({ TestBool: true, TestInt: 43, TestDouble: 42.42, TestString: 'changed', When: '2018-11-22T12:12:00', TestArray: [1, 'two', 3], Child: { Raw: { x: [1, 2] } } })
+    expect(v(plc, 'MAIN.long')).toContain('"TestArray":[1,"two",3.0]')
+    expect(v(plc, 'MAIN.n')).toBe(v(plc, 'MAIN.long').length + 1)
+    expect(v(plc, 'MAIN.ok')).toBe(true)
+    expect(v(plc, 'MAIN.bad')).toBe(0)
+  })
+
+  it('turns a struct into JSON and back, as in the sample of the manual', () => {
+    const types = `TYPE ST_Values :
+STRUCT
+  {attribute 'Unit' := 'm/s'}
+  {attribute 'DisplayName' := 'Speed'}
+  Sensor1 : REAL;
+  {attribute 'Unit' := 'V'}
+  {attribute 'DisplayName' := 'Voltage'}
+  Sensor2 : DINT;
+  {attribute 'Unit' := 'A'}
+  {attribute 'DisplayName' := 'Current'}
+  Sensor3 : DINT;
+END_STRUCT
+END_TYPE
+`
+    const plc = good(types + prog(`fbJson : FB_JsonSaxWriter; fbJsonDataType : FB_JsonReadWriteDataType; stValues, stValuesRcv : ST_Values; sJsonDoc2 : STRING(2000); sJsonDoc3 : STRING(255); ok : BOOL;`, `
+      stValues.Sensor1 := 42.42; stValues.Sensor2 := 50; stValues.Sensor3 := 7;
+      fbJson.ResetDocument();
+      fbJson.StartObject();
+      fbJson.AddKeyDateTime('Timestamp', DT#2017-04-04-12:42:42);
+      fbJsonDataType.AddJsonKeyValueFromSymbol(fbJson, 'Values', 'ST_Values', SIZEOF(stValues), ADR(stValues));
+      fbJsonDataType.AddJsonKeyPropertiesFromSymbol(fbJson, 'MetaData', 'ST_Values', 'Unit|DisplayName');
+      fbJson.EndObject();
+      fbJson.CopyDocument(sJsonDoc2, SIZEOF(sJsonDoc2));
+      fbJson.ResetDocument();
+      fbJsonDataType.AddJsonValueFromSymbol(fbJson, 'ST_Values', SIZEOF(stValues), ADR(stValues));
+      sJsonDoc3 := fbJson.GetDocument();
+      ok := fbJsonDataType.SetSymbolFromJson(sJsonDoc3, 'ST_Values', SIZEOF(stValuesRcv), ADR(stValuesRcv));`))
+    expect(v(plc, 'MAIN.sJsonDoc2')).toBe('{"Timestamp":"2017-04-04T12:42:42","Values":{"Sensor1":42.42,"Sensor2":50,"Sensor3":7},"MetaData":{"Sensor1":{"Unit":"m/s","DisplayName":"Speed"},"Sensor2":{"Unit":"V","DisplayName":"Voltage"},"Sensor3":{"Unit":"A","DisplayName":"Current"}}}')
+    expect(v(plc, 'MAIN.sJsonDoc3')).toBe('{"Sensor1":42.42,"Sensor2":50,"Sensor3":7}')
+    expect(v(plc, 'MAIN.ok')).toBe(true)
+    expect(v(plc, 'MAIN.stValuesRcv.Sensor1')).toBeCloseTo(42.42, 5)
+    expect([v(plc, 'MAIN.stValuesRcv.Sensor2'), v(plc, 'MAIN.stValuesRcv.Sensor3')]).toEqual([50, 7])
+  })
+
+  it('handles nested structs, arrays, strings, enums and dates both ways', () => {
+    const types = `TYPE E_State : (Idle, Running, Fault); END_TYPE
+TYPE ST_Pump : STRUCT sName : STRING(20); bRun : BOOL; eState : E_State; fHours : LREAL; END_STRUCT END_TYPE
+TYPE ST_Station : STRUCT nId : UINT; dtSince : DT; aLevels : ARRAY[1..3] OF INT; aGrid : ARRAY[0..1, 0..1] OF BYTE; stA, stB : ST_Pump; END_STRUCT END_TYPE
+`
+    const plc = good(types + prog(`rw : FB_JsonReadWriteDataType; a, b : ST_Station; s : STRING(1000); n : UDINT; ok, bad : BOOL; x : INT;`, `
+      a.nId := 7; a.dtSince := DT#2026-12-09-08:00:00; a.aLevels[1] := 10; a.aLevels[2] := -20; a.aLevels[3] := 30;
+      a.aGrid[0, 1] := 5; a.aGrid[1, 0] := 9;
+      a.stA.sName := 'P-101A'; a.stA.bRun := TRUE; a.stA.eState := Running; a.stA.fHours := 1234.5;
+      a.stB.sName := 'P-101B'; a.stB.eState := Fault;
+      n := rw.CopyJsonStringFromSymbol('ST_Station', SIZEOF(a), ADR(a), s, SIZEOF(s));
+      ok := rw.SetSymbolFromJson(s, 'ST_Station', SIZEOF(b), ADR(b));
+      bad := rw.SetSymbolFromJson('not json', 'ST_Station', SIZEOF(b), ADR(b));
+      x := 5;
+      rw.SetSymbolFromJson('{"nId": 99, "stA": {"fHours": 2.5, "unknown": 1}, "aLevels": [1]}', 'ST_Station', SIZEOF(b), ADR(b));`))
+    const text = v(plc, 'MAIN.s')
+    expect(JSON.parse(text)).toEqual({
+      nId: 7, dtSince: '2026-12-09T08:00:00', aLevels: [10, -20, 30], aGrid: [[0, 5], [9, 0]],
+      stA: { sName: 'P-101A', bRun: true, eState: 1, fHours: 1234.5 }, stB: { sName: 'P-101B', bRun: false, eState: 2, fHours: 0 },
+    })
+    expect(v(plc, 'MAIN.n')).toBe(text.length + 1)
+    expect([v(plc, 'MAIN.ok'), v(plc, 'MAIN.bad')]).toEqual([true, false])
+    // the last call changed only what the JSON named
+    expect([v(plc, 'MAIN.b.nId'), v(plc, 'MAIN.b.stA.fHours'), v(plc, 'MAIN.b.stA.sName'), v(plc, 'MAIN.b.stB.eState')]).toEqual([99, 2.5, 'P-101A', 2])
+    expect(v(plc, 'MAIN.b.aLevels')).toEqual([1, -20, 30])
+    expect(v(plc, 'MAIN.b.aGrid')).toEqual([0, 5, 9, 0])
+    expect(v(plc, 'MAIN.b.dtSince')).toBe(Date.UTC(2026, 11, 9, 8) / 1000)
+  })
+
+  it('keeps each block its own document', () => {
+    const plc = good(prog('a, b : FB_JsonSaxWriter; s1, s2 : STRING(255);', `
+      a.StartArray(); a.AddDint(1);
+      b.AddString('b');
+      a.AddDint(2); a.EndArray();
+      s1 := a.GetDocument(); s2 := b.GetDocument();`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2')]).toEqual(['[1,2]', '"b"'])
+  })
+})
+
+// ───────── MQTT ─────────
+
+import { matches, type MqttMessage } from '../src/engine/libs/mqtt'
+
+/** A client that subscribes to sTopicSub and publishes a counter to sTopicPub once a second. */
+const MQTT_LOOP = (extraDecl = '', extraBody = '') => prog(`
+    fbMqttClient : FB_IotMqttClient; fbMessageQueue : FB_IotMqttMessageQueue; fbMessage : FB_IotMqttMessage;
+    bSetParameter : BOOL := TRUE; bConnect : BOOL := TRUE; bSubscribed : BOOL;
+    sTopicSub : STRING(255) := 'MyTopic'; sTopicPub : STRING(255) := 'MyTopic';
+    sTopicRcv : STRING(255); sPayloadRcv : STRING(255); sPayloadPub : STRING(255);
+    i : UDINT; nReceived : UDINT; fbTimer : TON := (PT := T#1S);
+    ${extraDecl}`, `
+    IF bSetParameter THEN
+        bSetParameter := FALSE;
+        fbMqttClient.sHostName := 'localhost';
+        fbMqttClient.nHostPort := 1883;
+        fbMqttClient.sClientId := 'pump-station';
+        fbMqttClient.ipMessageQueue := fbMessageQueue;
+    END_IF
+    fbMqttClient.Execute(bConnect);
+    IF fbMessageQueue.nQueuedMessages > 0 THEN
+        IF fbMessageQueue.Dequeue(fbMessage := fbMessage) THEN
+            fbMessage.GetTopic(pTopic := ADR(sTopicRcv), nTopicSize := SIZEOF(sTopicRcv));
+            fbMessage.GetPayload(pPayload := ADR(sPayloadRcv), nPayloadSize := SIZEOF(sPayloadRcv), bSetNullTermination := FALSE);
+            nReceived := nReceived + 1;
+        END_IF
+    END_IF
+    IF fbMqttClient.bConnected THEN
+        IF NOT bSubscribed THEN
+            bSubscribed := fbMqttClient.Subscribe(sTopic := sTopicSub, eQoS := TcIotMqttQos.AtMostOnceDelivery);
+        END_IF
+        fbTimer(IN := TRUE);
+        IF fbTimer.Q THEN
+            fbTimer(IN := FALSE);
+            i := i + 1;
+            sPayloadPub := CONCAT('MyMessage', TO_STRING(i));
+            fbMqttClient.Publish(sTopic := sTopicPub, pPayload := ADR(sPayloadPub), nPayloadSize := LEN2(ADR(sPayloadPub)) + 1,
+                                 eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE);
+        END_IF
+    END_IF
+    ${extraBody}`)
+
+describe('MQTT: Tc3_IotBase with a broker inside the PLC', () => {
+  it('matches topics the way a broker does', () => {
+    expect(matches('a/b', 'a/b')).toBe(true)
+    expect(matches('a/b', 'a/b/c')).toBe(false)
+    expect(matches('a/+', 'a/b')).toBe(true)
+    expect(matches('a/+', 'a/b/c')).toBe(false)
+    expect(matches('a/+/c', 'a/b/c')).toBe(true)
+    expect(matches('a/#', 'a/b/c')).toBe(true)
+    expect(matches('a/#', 'a')).toBe(true)
+    expect(matches('#', 'x/y')).toBe(true)
+    expect(matches('#', '$SYS/x')).toBe(false)
+    expect(matches('a/b', 'a/B')).toBe(false)
+  })
+
+  it('receives what it publishes to a topic it has subscribed to', () => {
+    const plc = good(MQTT_LOOP(), 360)
+    expect(v(plc, 'MAIN.fbMqttClient.bConnected')).toBe(true)
+    expect(v(plc, 'MAIN.fbMqttClient.eConnectionState')).toBe(0)
+    expect(v(plc, 'MAIN.bSubscribed')).toBe(true)
+    expect(v(plc, 'MAIN.i')).toBe(3)
+    expect(v(plc, 'MAIN.nReceived')).toBe(3)
+    expect(v(plc, 'MAIN.sTopicRcv')).toBe('MyTopic')
+    expect(v(plc, 'MAIN.sPayloadRcv')).toBe('MyMessage3')
+  })
+
+  it('lets whoever runs the PLC listen in and publish', () => {
+    const plc = start(MQTT_LOOP())
+    set(plc, 'MAIN.sTopicSub', 'plant/+/cmd')
+    set(plc, 'MAIN.sTopicPub', 'plant/pump1/state')
+    const heard: MqttMessage[] = []
+    const stop = plc.mqtt.onPublish(m => heard.push(m))
+    for (let i = 0; i < 250; i++) plc.scan()
+    expect(heard.map(m => [m.topic, m.text, m.from])).toEqual([['plant/pump1/state', 'MyMessage1', 'pump-station'], ['plant/pump1/state', 'MyMessage2', 'pump-station']])
+    expect(v(plc, 'MAIN.nReceived')).toBe(0)                  // it does not hear itself: other topic
+    plc.mqtt.publish('plant/pump1/cmd', 'start')
+    plc.mqtt.publish('plant/pump1/other', 'ignored')
+    plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.nReceived'), v(plc, 'MAIN.sTopicRcv'), v(plc, 'MAIN.sPayloadRcv')]).toEqual([1, 'plant/pump1/cmd', 'start'])
+    expect(plc.mqtt.recent.length).toBe(4)
+    stop()
+    for (let i = 0; i < 150; i++) plc.scan()
+    expect(heard.length).toBe(4)                               // two from the PLC, two from the host; none after stop()
+  })
+
+  it('refuses to publish or subscribe while not connected, and disconnects', () => {
+    const plc = start(MQTT_LOOP('ok1, ok2 : BOOL; s : STRING := \'x\';', `
+      IF NOT bConnect THEN
+        ok1 := fbMqttClient.Publish(sTopic := s, pPayload := ADR(s), nPayloadSize := 2, eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE);
+        ok2 := fbMqttClient.Subscribe(sTopic := s, eQoS := TcIotMqttQos.AtMostOnceDelivery);
+      END_IF`))
+    for (let i = 0; i < 120; i++) plc.scan()
+    expect(v(plc, 'MAIN.nReceived')).toBe(1)
+    set(plc, 'MAIN.bConnect', false)
+    plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.fbMqttClient.bConnected'), v(plc, 'MAIN.ok1'), v(plc, 'MAIN.ok2')]).toEqual([false, false, false])
+    expect(v(plc, 'MAIN.fbMqttClient.eConnectionState')).toBe(4)
+    expect(v(plc, 'MAIN.fbMqttClient.bError')).toBe(true)
+    plc.mqtt.publish('MyTopic', 'while away')
+    for (let i = 0; i < 20; i++) plc.scan()
+    expect(v(plc, 'MAIN.nReceived')).toBe(1)
+  })
+
+  it('delivers a retained message to a later subscriber, and uses the topic prefix', () => {
+    const plc = start(prog(`a, b : FB_IotMqttClient; q : FB_IotMqttMessageQueue; m : FB_IotMqttMessage; step : INT;
+      topic : STRING := 'level'; filter : STRING := '#'; payload : STRING := '42'; got, gotTopic : STRING; n : UDINT;`, `
+      a.sTopicPrefix := 'site/'; b.ipMessageQueue := q;
+      a.Execute(TRUE); b.Execute(TRUE);
+      IF step = 0 THEN
+        a.Publish(sTopic := topic, pPayload := ADR(payload), nPayloadSize := 3, eQoS := TcIotMqttQos.AtLeastOnceDelivery, bRetain := TRUE, bQueue := FALSE);
+        step := 1;
+      ELSIF step = 5 THEN
+        b.Subscribe(sTopic := filter, eQoS := TcIotMqttQos.AtMostOnceDelivery);
+      END_IF
+      IF step > 0 THEN step := step + 1; END_IF
+      n := q.nQueuedMessages;
+      IF q.Dequeue(fbMessage := m) THEN
+        m.GetPayload(pPayload := ADR(got), nPayloadSize := SIZEOF(got), bSetNullTermination := FALSE);
+        m.GetTopic(pTopic := ADR(gotTopic), nTopicSize := SIZEOF(gotTopic));
+      END_IF`))
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(v(plc, 'MAIN.got')).toBe('')                        // nobody was subscribed when it was published
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.got'), v(plc, 'MAIN.gotTopic')]).toEqual(['42', 'site/level'])
+  })
+
+  it('carries numbers and structs as bytes from one client to another', () => {
+    const types = 'TYPE ST_Reading : STRUCT nId : UINT; fValue : REAL; bOk : BOOL; sUnit : STRING(7); aRaw : ARRAY[0..2] OF INT; END_STRUCT END_TYPE\n'
+    const plc = good(types + prog(`a, b : FB_IotMqttClient; q : FB_IotMqttMessageQueue; m : FB_IotMqttMessage; n : INT;
+      tx, rx : ST_Reading; f, fBack : LREAL := 0; tData : STRING := 'data'; tNum : STRING := 'num'; all : STRING := '#'; size : UDINT; bytes : ARRAY[0..31] OF BYTE; tooSmall : ARRAY[0..3] OF BYTE; fits, noFit : BOOL;`, `
+      n := n + 1;
+      b.ipMessageQueue := q;
+      a.Execute(TRUE); b.Execute(TRUE);
+      IF n = 1 THEN b.Subscribe(sTopic := all, eQoS := TcIotMqttQos.AtMostOnceDelivery); END_IF
+      IF n = 2 THEN
+        tx.nId := 513; tx.fValue := 1.5; tx.bOk := TRUE; tx.sUnit := 'bar'; tx.aRaw[0] := -2; tx.aRaw[2] := 300;
+        a.Publish(sTopic := tData, pPayload := ADR(tx), nPayloadSize := SIZEOF(tx), eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE);
+        f := 3.25;
+        a.Publish(sTopic := tNum, pPayload := ADR(f), nPayloadSize := SIZEOF(f), eQoS := TcIotMqttQos.AtMostOnceDelivery, bRetain := FALSE, bQueue := FALSE);
+      END_IF
+      IF q.Dequeue(fbMessage := m) THEN
+        IF m.CompareTopic('data') THEN
+          size := m.nPayloadSize;
+          fits := m.GetPayload(pPayload := ADR(bytes), nPayloadSize := SIZEOF(bytes), bSetNullTermination := FALSE);
+          noFit := m.GetPayload(pPayload := ADR(tooSmall), nPayloadSize := SIZEOF(tooSmall), bSetNullTermination := FALSE);
+          m.GetPayload(pPayload := ADR(rx), nPayloadSize := SIZEOF(rx), bSetNullTermination := FALSE);
+        ELSE
+          m.GetPayload(pPayload := ADR(fBack), nPayloadSize := SIZEOF(fBack), bSetNullTermination := FALSE);
+        END_IF
+      END_IF`), 8)
+    expect([v(plc, 'MAIN.rx.nId'), v(plc, 'MAIN.rx.fValue'), v(plc, 'MAIN.rx.bOk'), v(plc, 'MAIN.rx.sUnit')]).toEqual([513, 1.5, true, 'bar'])
+    expect(v(plc, 'MAIN.rx.aRaw')).toEqual([-2, 0, 300])
+    expect(v(plc, 'MAIN.fBack')).toBe(3.25)
+    expect([v(plc, 'MAIN.fits'), v(plc, 'MAIN.noFit')]).toEqual([true, false])
+    // 513 low byte first, two bytes of padding so that the REAL starts at a multiple of four, 1.5 as a REAL, then TRUE
+    expect(v(plc, 'MAIN.bytes').slice(0, 9)).toEqual([1, 2, 0, 0, 0, 0, 0xc0, 0x3f, 1])
+  })
+
+  it('calls OnMqttMessage of an extended client when there is no queue', () => {
+    const fb = `FUNCTION_BLOCK FB_MyMqtt EXTENDS FB_IotMqttClient
+VAR
+    nMessages : UDINT;
+    sLastTopic : STRING(255);
+    sLast : STRING(255);
+    pText : POINTER TO STRING(255);
+END_VAR
+METHOD OnMqttMessage : HRESULT
+VAR_IN_OUT CONSTANT
+    topic : STRING;
+END_VAR
+VAR_INPUT
+    payload : PVOID;
+    length : UDINT;
+    qos : TcIotMqttQos;
+    repeated : BOOL;
+END_VAR
+nMessages := nMessages + 1;
+sLastTopic := topic;
+OnMqttMessage := 0;
+END_METHOD
+END_FUNCTION_BLOCK
+`
+    const plc = start(fb + prog('c : FB_MyMqtt; t : STRING := \'alarms/#\'; done : BOOL;', `
+      c.Execute(TRUE);
+      IF NOT done THEN done := c.Subscribe(sTopic := t, eQoS := TcIotMqttQos.AtMostOnceDelivery); END_IF`))
+    plc.scan()
+    plc.mqtt.publish('alarms/pump/trip', 'P-101A')
+    plc.mqtt.publish('alarms/level/high', '91.5')
+    plc.mqtt.publish('other', 'no')
+    plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.c.nMessages'), v(plc, 'MAIN.c.sLastTopic')]).toEqual([2, 'alarms/level/high'])
+  })
+
+  it('stays connected and subscribed through an online change, and starts clean after a reset', () => {
+    const a = start(MQTT_LOOP())
+    for (let i = 0; i < 150; i++) a.scan()
+    expect(v(a, 'MAIN.nReceived')).toBe(1)
+    const heard: string[] = []
+    a.mqtt.onPublish(m => heard.push(m.text))
+    const b = new Plc([{ name: 'MAIN.st', text: MQTT_LOOP('nNew : INT;', 'nNew := nNew + 1;') }], OPTS)
+    b.adopt(a)
+    for (let i = 0; i < 220; i++) b.scan()
+    expect(b.fault).toBeNull()
+    expect(v(b, 'MAIN.nReceived')).toBe(3)                     // it kept its subscription
+    expect(heard).toEqual(['MyMessage2', 'MyMessage3'])        // and the listener kept listening
+    b.reset()
+    for (let i = 0; i < 120; i++) b.scan()
+    expect([v(b, 'MAIN.i'), v(b, 'MAIN.nReceived'), v(b, 'MAIN.sPayloadRcv')]).toEqual([1, 1, 'MyMessage1'])
+  })
+
+  it('keeps at most a thousand messages in a queue, and empties it on request', () => {
+    const plc = start(prog(`c : FB_IotMqttClient; q : FB_IotMqttMessageQueue; t : STRING := 'flood'; sub : BOOL; n : UDINT; clear : BOOL;`, `
+      c.ipMessageQueue := q;
+      c.Execute(TRUE);
+      IF NOT sub THEN sub := c.Subscribe(sTopic := t, eQoS := TcIotMqttQos.AtMostOnceDelivery); END_IF
+      IF clear THEN q.ResetQueue(); clear := FALSE; END_IF
+      n := q.nQueuedMessages;`))
+    plc.scan()
+    for (let i = 0; i < 1200; i++) plc.mqtt.publish('flood', String(i))
+    plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(1000)
+    set(plc, 'MAIN.clear', true)
+    plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(0)
+  })
+})
+
+// ───────── sockets ─────────
+
+import { Net } from '../src/engine/libs/tcpip'
+
+/** A server that sends back whatever it receives, in capital letters. */
+const ECHO_SERVER = (port: number) => prog(`
+    fbListen : FB_SocketListen; fbAccept : FB_SocketAccept; fbRecv : FB_SocketReceive; fbSend : FB_SocketSend; fbClose : FB_SocketClose;
+    hListener, hSocket : T_HSOCKET; nState : INT; rx : STRING(80); tx : STRING(80); nServed : UDINT; nClosed : UDINT; nErr : UDINT;`, `
+    CASE nState OF
+      0:  fbListen(sLocalHost := '127.0.0.1', nLocalPort := ${port}, bExecute := TRUE);
+          IF NOT fbListen.bBusy THEN
+            fbListen(bExecute := FALSE);
+            IF fbListen.bError THEN nErr := fbListen.nErrId; nState := 99; ELSE hListener := fbListen.hListener; nState := 10; END_IF
+          END_IF
+      10: fbAccept(hListener := hListener, bExecute := TRUE);
+          IF NOT fbAccept.bBusy THEN
+            fbAccept(bExecute := FALSE);
+            IF fbAccept.bAccepted THEN hSocket := fbAccept.hSocket; nState := 20; END_IF
+          END_IF
+      20: fbRecv(hSocket := hSocket, cbLen := SIZEOF(rx), pDest := ADR(rx), bExecute := TRUE);
+          IF NOT fbRecv.bBusy THEN
+            fbRecv(bExecute := FALSE);
+            IF fbRecv.bError THEN
+              nErr := fbRecv.nErrId; nState := 40;
+            ELSIF fbRecv.nRecBytes > 0 THEN
+              tx := F_ToUCase(rx); nState := 30;
+            END_IF
+          END_IF
+      30: fbSend(hSocket := hSocket, cbLen := INT_TO_UDINT(LEN(tx)) + 1, pSrc := ADR(tx), bExecute := TRUE);
+          IF NOT fbSend.bBusy THEN fbSend(bExecute := FALSE); nServed := nServed + 1; nState := 20; END_IF
+      40: fbClose(hSocket := hSocket, bExecute := TRUE);
+          IF NOT fbClose.bBusy THEN fbClose(bExecute := FALSE); nClosed := nClosed + 1; nState := 10; END_IF
+    END_CASE`)
+
+describe('sockets: Tc2_TcpIp on a network inside the PLC', () => {
+  it('serves a client that whoever runs the PLC plays', () => {
+    const plc = start(ECHO_SERVER(200))
+    for (let i = 0; i < 6; i++) plc.scan()
+    const conn = plc.net.hostConnect(200)!
+    expect(conn).not.toBeNull()
+    expect(plc.net.hostConnect(201)).toBeNull()               // nothing listens there
+    conn.send('hello pump\0')
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect(conn.readText()).toBe('HELLO PUMP\0')
+    expect(v(plc, 'MAIN.hSocket.remoteAddr.sAddr')).toBe('127.0.0.1')
+    expect(v(plc, 'MAIN.hSocket.localAddr.nPort')).toBe(200)
+    conn.send('again\0')
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect(conn.readText()).toBe('AGAIN\0')
+    expect(v(plc, 'MAIN.nServed')).toBe(2)
+    // the client goes away: the server notices, closes its side and waits for the next one
+    conn.close()
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect([v(plc, 'MAIN.nErr'), v(plc, 'MAIN.nClosed'), v(plc, 'MAIN.nState')]).toEqual([0x8004, 1, 10])
+    const second = plc.net.hostConnect(200)!
+    second.send('next\0')
+    for (let i = 0; i < 10; i++) plc.scan()
+    expect(second.readText()).toBe('NEXT\0')
+  })
+
+  it('connects to a server that whoever runs the PLC plays, and reports a refused connection', () => {
+    const src = prog(`fbConnect : FB_SocketConnect; fbSend : FB_SocketSend; fbRecv : FB_SocketReceive; h : T_HSOCKET; nState : INT; nErr : UDINT;
+      msg : STRING(40) := 'level=67.5'; answer : STRING(40); info : STRING;`, `
+      CASE nState OF
+        0:  fbConnect(sRemoteHost := '192.168.0.10', nRemotePort := 5000, bExecute := TRUE);
+            IF NOT fbConnect.bBusy THEN
+              fbConnect(bExecute := FALSE);
+              IF fbConnect.bError THEN nErr := fbConnect.nErrId; nState := 99; ELSE h := fbConnect.hSocket; info := HSOCKET_TO_STRINGEX(h, FALSE, TRUE); nState := 10; END_IF
+            END_IF
+        10: fbSend(hSocket := h, cbLen := INT_TO_UDINT(LEN(msg)), pSrc := ADR(msg), bExecute := TRUE);
+            IF NOT fbSend.bBusy THEN fbSend(bExecute := FALSE); nState := 20; END_IF
+        20: fbRecv(hSocket := h, cbLen := SIZEOF(answer), pDest := ADR(answer), bExecute := TRUE);
+            IF NOT fbRecv.bBusy THEN fbRecv(bExecute := FALSE); IF fbRecv.nRecBytes > 0 THEN nState := 30; END_IF END_IF
+      END_CASE`)
+    const refused = good(src, 5)
+    expect([v(refused, 'MAIN.nState'), v(refused, 'MAIN.nErr')]).toEqual([99, 0x8007274d])     // WSAECONNREFUSED
+    const plc = start(src)
+    const server = plc.net.hostListen(5000)!
+    for (let i = 0; i < 6; i++) plc.scan()
+    const conn = server.accept()!
+    expect(conn.readText()).toBe('level=67.5')
+    conn.send('ok\0')
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.nState'), v(plc, 'MAIN.answer')]).toEqual([30, 'ok'])
+    expect(v(plc, 'MAIN.info')).toBe('Handle:0x2 Remote:192.168.0.10:5000')
+  })
+
+  it('lets two PLCs on the same network talk through the connection helpers', () => {
+    const net = new Net()
+    const server = new Plc([{ name: 'MAIN.st', text: prog(`hServer : T_HSERVER; fbConn : FB_ServerClientConnection; fbRecv : FB_SocketReceive; first : BOOL := TRUE; total : DINT; n : DINT; nGot : UDINT;`, `
+      IF first THEN first := FALSE; F_CreateServerHnd(hServer, '', '127.0.0.1', 300, LISTEN_MODE_CLOSEALL, TRUE); END_IF
+      fbConn(hServer := hServer, bEnable := TRUE);
+      IF fbConn.eState = eSOCKET_CONNECTED THEN
+        fbRecv(hSocket := fbConn.hSocket, cbLen := SIZEOF(n), pDest := ADR(n), bExecute := TRUE);
+        IF NOT fbRecv.bBusy THEN
+          fbRecv(bExecute := FALSE);
+          IF NOT fbRecv.bError AND fbRecv.nRecBytes = 4 THEN total := total + n; nGot := nGot + 1; END_IF
+        END_IF
+      END_IF`) }], { ...OPTS, net })
+    const client = new Plc([{ name: 'MAIN.st', text: prog(`fbConn : FB_ClientServerConnection; fbSend : FB_SocketSend; bEnable : BOOL := TRUE; value : DINT := 100; nSent : UDINT;`, `
+      fbConn(sRemoteHost := '127.0.0.1', nRemotePort := 300, bEnable := bEnable, tReconnect := T#200MS);
+      IF fbConn.eState = eSOCKET_CONNECTED AND nSent < 3 THEN
+        fbSend(hSocket := fbConn.hSocket, cbLen := SIZEOF(value), pSrc := ADR(value), bExecute := TRUE);
+        IF NOT fbSend.bBusy THEN fbSend(bExecute := FALSE); nSent := nSent + 1; value := value + 1; END_IF
+      END_IF`) }], { ...OPTS, net })
+    expect(errors(server)).toEqual([]); expect(errors(client)).toEqual([])
+    // the client starts first, finds nobody, and tries again 200 ms later
+    for (let i = 0; i < 5; i++) client.scan()
+    expect([v(client, 'MAIN.fbConn.bError'), v(client, 'MAIN.fbConn.nErrId'), v(client, 'MAIN.fbConn.eState')]).toEqual([true, 0x8007274d, 0])
+    for (let i = 0; i < 60; i++) { server.scan(); client.scan() }
+    expect(v(client, 'MAIN.fbConn.eState')).toBe(1)
+    expect(v(server, 'MAIN.fbConn.eState')).toBe(1)
+    expect([v(client, 'MAIN.nSent'), v(server, 'MAIN.nGot'), v(server, 'MAIN.total')]).toEqual([3, 3, 303])
+    // the client lets go: the server is free again
+    set(client, 'MAIN.bEnable', false)
+    for (let i = 0; i < 5; i++) { client.scan(); server.scan() }
+    expect([v(client, 'MAIN.fbConn.eState'), v(server, 'MAIN.fbConn.eState')]).toEqual([0, 0])
+  })
+
+  it('sends and receives UDP datagrams, also to a group', () => {
+    const plc = start('TYPE ST_Msg : STRUCT nId : UINT; fValue : LREAL; END_STRUCT END_TYPE\n' + prog(`
+      a, b : FB_SocketUdpCreate; fbSend : FB_SocketUdpSendTo; fbRecv : FB_SocketUdpReceiveFrom; fbJoin : FB_SocketUdpAddMulticastAddress;
+      n : INT; tx, rx : ST_Msg; from : T_IPv4Addr; fromPort : UDINT; nGot : UDINT; text : STRING(40); nText : UDINT;`, `
+      n := n + 1;
+      a(sLocalHost := '127.0.0.1', nLocalPort := 1001, bExecute := n >= 1);
+      b(sLocalHost := '127.0.0.1', nLocalPort := 1002, bExecute := n >= 1);
+      fbJoin(hSocket := b.hSocket, sMulticastAddr := '224.1.1.255', bExecute := n >= 3);
+      IF n = 5 THEN tx.nId := 7; tx.fValue := 2.5; END_IF
+      fbSend(hSocket := a.hSocket, sRemoteHost := '127.0.0.1', nRemotePort := 1002, cbLen := SIZEOF(tx), pSrc := ADR(tx), bExecute := n = 5 OR n = 6);
+      IF nGot = 0 THEN
+        fbRecv(hSocket := b.hSocket, cbLen := SIZEOF(rx), pDest := ADR(rx), bExecute := NOT fbRecv.bBusy AND n > 6);
+        IF NOT fbRecv.bBusy AND fbRecv.nRecBytes > 0 THEN nGot := fbRecv.nRecBytes; from := fbRecv.sRemoteHost; fromPort := fbRecv.nRemotePort; END_IF
+      ELSE
+        fbRecv(hSocket := b.hSocket, cbLen := SIZEOF(text), pDest := ADR(text), bExecute := NOT fbRecv.bBusy);
+        IF NOT fbRecv.bBusy AND fbRecv.nRecBytes > 0 THEN nText := fbRecv.nRecBytes; END_IF
+      END_IF`))
+    for (let i = 0; i < 14; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.nGot'), v(plc, 'MAIN.rx.nId'), v(plc, 'MAIN.rx.fValue'), v(plc, 'MAIN.from'), v(plc, 'MAIN.fromPort')]).toEqual([16, 7, 2.5, '127.0.0.1', 1001])
+    // from outside: to the group the socket joined, and to a group it did not join
+    const host = plc.net.hostUdp(1002 + 1000)!
+    const out = plc.net.hostUdp(0)!
+    void host
+    plc.net.udpSend(v(plc, 'MAIN.a.hSocket.handle'), '224.9.9.9', 1002, [65])
+    plc.net.udpSend(v(plc, 'MAIN.a.hSocket.handle'), '224.1.1.255', 1002, [...'to the group'].map(ch => ch.charCodeAt(0)))
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.text'), v(plc, 'MAIN.nText')]).toEqual(['to the group', 12])
+    out.close()
+  })
+
+  it('refuses a second listener on a port, closes everything on request, and starts clean after a reset', () => {
+    const plc = start(prog(`l1, l2 : FB_SocketListen; all : FB_SocketCloseAll; l3 : FB_SocketListen; n : INT; go : BOOL;`, `
+      n := n + 1;
+      l1(nLocalPort := 400, bExecute := TRUE);
+      l2(nLocalPort := 400, bExecute := n > 2);
+      all(bExecute := go);
+      l3(nLocalPort := 400, bExecute := go AND n > 12);`))
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.l1.bError'), v(plc, 'MAIN.l2.bError'), v(plc, 'MAIN.l2.nErrId')]).toEqual([false, true, 0x8003])
+    expect(plc.net.hostConnect(400)).not.toBeNull()
+    set(plc, 'MAIN.go', true)
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(plc.net.hostConnect(400)).toBeNull()                // closed with everything else
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect(v(plc, 'MAIN.l3.bError')).toBe(false)               // the port is free again
+    plc.reset()
+    expect(plc.net.hostConnect(400)).toBeNull()
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(plc.net.hostConnect(400)).not.toBeNull()
+  })
+})
+
+describe('bytes in the utilities', () => {
+  it('shows data as hexadecimal text, as in the example of the manual', () => {
+    const plc = good(prog(`number : DWORD := 16#BECF1234; char : BYTE := 16#07; null : UDINT := 0; overflow : ARRAY[0..86] OF BYTE; str : T_MaxString := 'abc';
+      sH1, sH2, sH3, sH4, sH5, lower, none : T_MaxString;`, `
+      sH1 := DATA_TO_HEXSTR(pData := ADR(str), cbData := LEN(str), FALSE);
+      sH2 := DATA_TO_HEXSTR(pData := ADR(number), cbData := SIZEOF(number), FALSE);
+      sH3 := DATA_TO_HEXSTR(pData := ADR(char), cbData := SIZEOF(char), FALSE);
+      sH4 := DATA_TO_HEXSTR(pData := ADR(null), cbData := SIZEOF(null), FALSE);
+      sH5 := DATA_TO_HEXSTR(pData := ADR(overflow), cbData := SIZEOF(overflow), FALSE);
+      lower := DATA_TO_HEXSTR(ADR(number), 4, TRUE);
+      none := DATA_TO_HEXSTR(ADR(number), 0, FALSE);`))
+    expect([v(plc, 'MAIN.sH1'), v(plc, 'MAIN.sH2'), v(plc, 'MAIN.sH3'), v(plc, 'MAIN.sH4')]).toEqual(['61 62 63', '34 12 CF BE', '07', '00 00 00 00'])
+    expect(v(plc, 'MAIN.sH5')).toBe(Array(85).fill('00').join(' ') + '.')
+    expect([v(plc, 'MAIN.lower'), v(plc, 'MAIN.none')]).toEqual(['34 12 cf be', ''])
+  })
+
+  it('splits a buffer into pieces, as in the example of the manual', () => {
+    const plc = good(prog(`buffer : ARRAY[1..12] OF BYTE := [16#A, 1, 2, 3, 4, 16#B, 1, 2, 3, 4, 16#C, 1]; fbSplit : FB_MemBufferSplit; sHex : T_MaxString; all : T_MaxString; n : INT; last : BOOL;`, `
+      IF n = 0 THEN
+        fbSplit.eCmd := eEnumCmd_First;
+        REPEAT
+          fbSplit(pBuffer := ADR(buffer), cbBuffer := SIZEOF(buffer), cbSize := 5);
+          IF fbSplit.bOk THEN
+            sHex := DATA_TO_HEXSTR(pData := fbSplit.pSegment, cbData := fbSplit.cbSegment, FALSE);
+            all := CONCAT(CONCAT(all, sHex), '|');
+            last := fbSplit.bEOS;
+            fbSplit.eCmd := eEnumCmd_Next;
+            n := n + 1;
+          END_IF
+        UNTIL NOT fbSplit.bOk
+        END_REPEAT
+      END_IF`))
+    expect(v(plc, 'MAIN.all')).toBe('0A 01 02 03 04|0B 01 02 03 04|0C 01|')
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.last')]).toEqual([3, true])
+  })
+
+  it('queues blocks of bytes', () => {
+    const plc = good('TYPE ST_Frame : STRUCT nId : UINT; fValue : REAL; END_STRUCT END_TYPE\n' + prog(`rb : FB_MemRingBuffer; store : ARRAY[0..39] OF BYTE; a, b, out : ST_Frame; small : BYTE; text, back : STRING(10) := 'hi';
+      ok1, ok2, ok3, okSmall, okEmpty : BOOL; need : UDINT; n1, n2 : UDINT; size : UDINT; first : UINT; done : BOOL;`, `
+      IF NOT done THEN
+        done := TRUE;
+        a.nId := 1; a.fValue := 1.5; b.nId := 2; b.fValue := 2.5;
+        rb(pBuffer := ADR(store), cbBuffer := SIZEOF(store));
+        rb.A_AddTail(pWrite := ADR(a), cbWrite := SIZEOF(a)); ok1 := rb.bOk;
+        rb.A_AddTail(pWrite := ADR(b), cbWrite := SIZEOF(b)); ok2 := rb.bOk;
+        rb.A_AddTail(pWrite := ADR(text), cbWrite := SIZEOF(text)); ok3 := rb.bOk;
+        n1 := rb.nCount; size := rb.cbSize;
+        rb.A_GetHead(pRead := ADR(small), cbRead := SIZEOF(small)); okSmall := rb.bOk; need := rb.cbReturn;
+        rb.A_RemoveHead(pRead := ADR(out), cbRead := SIZEOF(out)); first := out.nId;
+        rb.A_RemoveHead(pRead := ADR(out), cbRead := SIZEOF(out));
+        rb.A_RemoveHead(pRead := ADR(back), cbRead := SIZEOF(back));
+        rb.A_RemoveHead(pRead := ADR(out), cbRead := SIZEOF(out)); okEmpty := rb.bOk;
+        n2 := rb.nCount;
+      END_IF`), 2)
+    expect([v(plc, 'MAIN.ok1'), v(plc, 'MAIN.ok2'), v(plc, 'MAIN.ok3')]).toEqual([true, true, true])
+    expect([v(plc, 'MAIN.n1'), v(plc, 'MAIN.size')]).toEqual([3, 8 + 4 + 8 + 4 + 11 + 4])
+    expect([v(plc, 'MAIN.okSmall'), v(plc, 'MAIN.need')]).toEqual([false, 8])
+    expect([v(plc, 'MAIN.first'), v(plc, 'MAIN.out.nId'), v(plc, 'MAIN.out.fValue'), v(plc, 'MAIN.okEmpty'), v(plc, 'MAIN.n2'), v(plc, 'MAIN.back')]).toEqual([1, 2, 2.5, false, 0, 'hi'])
+  })
+
+  it('copies a string through pointers and writes single characters', () => {
+    const plc = good(prog(`src : STRING(40) := 'a long piece of text'; dst : STRING(10); fits, cut : BOOL; s : STRING(20) := 'pump-A1'; t : STRING(20) := 'abcdef'; c : BYTE;`, `
+      cut := STRNCPY(ADR(dst), ADR(src), SIZEOF(dst));
+      fits := STRNCPY(ADR(t), ADR(dst), SIZEOF(t));
+      s[5] := 16#42;
+      c := s[5];
+      s[7] := 16#58;
+      src[6] := 0;`))
+    expect([v(plc, 'MAIN.dst'), v(plc, 'MAIN.cut'), v(plc, 'MAIN.fits'), v(plc, 'MAIN.t')]).toEqual(['a long pie', false, true, 'a long pie'])
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.c'), v(plc, 'MAIN.src')]).toEqual(['pump-B1X', 0x42, 'a long'])
   })
 })

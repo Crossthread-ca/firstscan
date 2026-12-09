@@ -875,6 +875,40 @@ describe('online change', () => {
     expect(v(b, 'MAIN.x')).toBe(1)
     expect(v(b, 'MAIN.n')).toBe(5)
   })
+
+  it('keeps pointers, references and interface variables pointing at the same things', () => {
+    // they are set once, in the first cycle, as real programs do
+    const src = (step: number) => `INTERFACE I_Counter
+METHOD Hit : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Counter IMPLEMENTS I_Counter
+VAR
+    n : INT;
+END_VAR
+METHOD Hit : INT
+n := n + 1;
+Hit := n;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST_Pair : STRUCT a : INT; b : INT; END_STRUCT END_TYPE
+` + prog(`first : BOOL := TRUE; total : INT; pair : ST_Pair; list : ARRAY[1..3] OF INT;
+      c1, c2 : FB_Counter; itf : I_Counter; p : POINTER TO INT; pb : POINTER TO INT; pe : POINTER TO INT; r : REFERENCE TO INT; nothing : POINTER TO INT;`, `
+      IF first THEN
+        first := FALSE;
+        itf := c2; p := ADR(total); pb := ADR(pair.b); pe := ADR(list[2]); r REF= pair.a;
+      END_IF
+      itf.Hit();
+      p^ := p^ + ${step}; pb^ := pb^ + ${step}; pe^ := pe^ + ${step}; r := r + ${step};`)
+    const a = good(src(1), 10)
+    expect([v(a, 'MAIN.total'), v(a, 'MAIN.pair.a'), v(a, 'MAIN.pair.b'), v(a, 'MAIN.list'), v(a, 'MAIN.c2.n')]).toEqual([10, 10, 10, [0, 10, 0], 10])
+    const b = new Plc([{ name: 'MAIN.st', text: src(100) }])
+    b.adopt(a)
+    for (let i = 0; i < 2; i++) b.scan()
+    expect(b.fault).toBeNull()
+    expect([v(b, 'MAIN.total'), v(b, 'MAIN.pair.a'), v(b, 'MAIN.pair.b'), v(b, 'MAIN.list'), v(b, 'MAIN.c2.n'), v(b, 'MAIN.c1.n')]).toEqual([210, 210, 210, [0, 210, 0], 12, 0])
+    expect(v(b, 'MAIN.nothing')).toBeNull()
+  })
 })
 
 describe('the watch window API', () => {
@@ -898,5 +932,108 @@ describe('the watch window API', () => {
     const texts = plc.probes.map(p => plc.files[0].text.slice(p.pos, p.end))
     expect(texts).toContain('n')
     expect(plc.probes.find(p => plc.files[0].text.slice(p.pos, p.end) === 'n')!.get()).toBe(3)
+  })
+})
+
+describe('memory as bytes', () => {
+  it('copies between variables of the same type and the same size', () => {
+    const plc = good('TYPE ST_P : STRUCT a : INT; b : LREAL; c : STRING(10); d : ARRAY[0..2] OF BYTE; END_STRUCT END_TYPE\n' + prog('x, y : ST_P; n : UDINT; arr1, arr2 : ARRAY[1..4] OF DINT;', `
+      x.a := -5; x.b := 2.5; x.c := 'pump'; x.d[2] := 200; arr1[1] := 7; arr1[4] := -9;
+      n := MEMCPY(ADR(y), ADR(x), SIZEOF(x));
+      MEMCPY(destAddr := ADR(arr2), srcAddr := ADR(arr1), n := SIZEOF(arr1));`))
+    expect([v(plc, 'MAIN.y.a'), v(plc, 'MAIN.y.b'), v(plc, 'MAIN.y.c'), v(plc, 'MAIN.y.d')]).toEqual([-5, 2.5, 'pump', [0, 0, 200]])
+    expect(v(plc, 'MAIN.arr2')).toEqual([7, 0, 0, -9])
+    expect(v(plc, 'MAIN.n')).toBe(32)                      // 2 + 6 of padding + 8 + 11 + 3, rounded up to a multiple of 8
+  })
+
+  it('lays values out as a controller does: lowest byte first, members at their natural places', () => {
+    const plc = good('TYPE ST_Mix : STRUCT b : BYTE; w : WORD; d : DWORD; r : REAL; f : BOOL; END_STRUCT END_TYPE\n' + prog('m : ST_Mix; raw : ARRAY[0..15] OF BYTE; back : ST_Mix; bits : DWORD; one : REAL := 1.0; size : UDINT;', `
+      m.b := 16#11; m.w := 16#2233; m.d := 16#44556677; m.r := 1.0; m.f := TRUE;
+      size := SIZEOF(m);
+      MEMCPY(ADR(raw), ADR(m), SIZEOF(m));
+      MEMCPY(ADR(back), ADR(raw), SIZEOF(back));
+      MEMCPY(ADR(bits), ADR(one), 4);`))
+    expect(v(plc, 'MAIN.size')).toBe(16)
+    expect(v(plc, 'MAIN.raw')).toEqual([0x11, 0, 0x33, 0x22, 0x77, 0x66, 0x55, 0x44, 0, 0, 0x80, 0x3f, 1, 0, 0, 0])
+    expect([v(plc, 'MAIN.back.w'), v(plc, 'MAIN.back.d'), v(plc, 'MAIN.back.r'), v(plc, 'MAIN.back.f')]).toEqual([0x2233, 0x44556677, 1, true])
+    expect(v(plc, 'MAIN.bits')).toBe(0x3f800000)           // the bits of the REAL 1.0
+  })
+
+  it('fills, compares and moves', () => {
+    const plc = good(prog('a, b : ARRAY[0..7] OF BYTE; same, less, more : DINT; s : STRING(20) := \'hello\'; t : STRING(20);', `
+      MEMSET(ADR(a), 16#AA, SIZEOF(a));
+      MEMSET(destAddr := ADR(a), fillByte := 0, n := 4);
+      MEMCPY(ADR(b), ADR(a), 8);
+      same := MEMCMP(ADR(a), ADR(b), 8);
+      b[5] := 16#FF; more := MEMCMP(ADR(b), ADR(a), 8); less := MEMCMP(ADR(a), ADR(b), 8);
+      MEMMOVE(ADR(t), ADR(s), SIZEOF(s));`))
+    expect(v(plc, 'MAIN.a')).toEqual([0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa])
+    expect([v(plc, 'MAIN.same'), v(plc, 'MAIN.more'), v(plc, 'MAIN.less'), v(plc, 'MAIN.t')]).toEqual([0, 1, -1, 'hello'])
+  })
+
+  it('moves a pointer through an array, byte by byte or element by element', () => {
+    const plc = good(prog('buf : ARRAY[0..9] OF BYTE; p : POINTER TO BYTE; i : INT; nums : ARRAY[1..4] OF INT; pn : POINTER TO INT; sum : INT; w : WORD := 16#BEEF; third : INT;', `
+      p := ADR(buf);
+      FOR i := 0 TO 9 DO
+        p^ := INT_TO_BYTE(i * 3);
+        p := p + 1;
+      END_FOR
+      MEMCPY(ADR(buf) + 6, ADR(w), SIZEOF(w));
+      nums[1] := 10; nums[2] := 20; nums[3] := 30; nums[4] := 40;
+      pn := ADR(nums);
+      sum := pn^ + pn[1] + pn[3];
+      pn := pn + 2 * SIZEOF(INT);
+      third := pn^;
+      pn[1] := 99;`))
+    expect(v(plc, 'MAIN.buf')).toEqual([0, 3, 6, 9, 12, 15, 0xef, 0xbe, 24, 27])
+    expect([v(plc, 'MAIN.sum'), v(plc, 'MAIN.third'), v(plc, 'MAIN.nums')]).toEqual([70, 30, [10, 20, 30, 99]])
+  })
+
+  it('stops instead of reading or writing past the end', () => {
+    const over = run(prog('small : ARRAY[0..3] OF BYTE; big : ARRAY[0..7] OF BYTE;', 'MEMCPY(ADR(small), ADR(big), SIZEOF(big));'))
+    expect(over.fault?.msg).toBe('MEMCPY: 8 bytes were to be written, but what the pointer points to has room for only 4')
+    const past = run(prog('a : ARRAY[0..3] OF BYTE; p : POINTER TO BYTE; x : BYTE;', 'p := ADR(a); p := p + 4; x := p^;'))
+    expect(past.fault?.msg).toBe('The pointer points outside its array: element 4 of 4')
+    const single = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 2;'))
+    expect(single.fault?.msg).toMatch(/points to a single variable/)
+    const zero = run(prog('p : POINTER TO BYTE; b : ARRAY[0..3] OF BYTE;', 'MEMCPY(p, ADR(b), 4);'))
+    expect(zero.fault?.msg).toMatch(/through a pointer that is 0/)
+  })
+
+  it('makes values with __NEW and lets them go with __DELETE', () => {
+    const plc = good(prog('p : POINTER TO UINT; q : POINTER TO LREAL; i : INT; total : UINT; gone : BOOL; f : LREAL;', `
+      p := __NEW(UINT, 5);
+      FOR i := 0 TO 4 DO p[i] := INT_TO_UINT(i * i); END_FOR
+      FOR i := 0 TO 4 DO total := total + p[i]; END_FOR
+      q := __NEW(LREAL); q^ := 1.5; f := q^ * 2;
+      __DELETE(p); __DELETE(q);
+      gone := p = 0 AND q = 0;`))
+    expect([v(plc, 'MAIN.total'), v(plc, 'MAIN.f'), v(plc, 'MAIN.gone')]).toEqual([30, 3, true])
+  })
+})
+
+describe('what the samples of Beckhoff do', () => {
+  it('accepts an output named twice when the second has nothing after =>, and empty brackets after a block', () => {
+    const plc = good(prog('t : TON(); q : BOOL; et : TIME;', 't(IN := TRUE, PT := T#1S, Q => q, ET => et, ET => );'), 3)
+    expect(v(plc, 'MAIN.et')).toBe(20)
+    expect(errors(run(prog('t : TON; q, r : BOOL;', 't(IN := TRUE, Q => q, Q => r);')))[0]).toBe('"Q" is given twice in this call')
+  })
+
+  it('hands an output of one block to the VAR_IN_OUT of another', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Source\nVAR_OUTPUT n : INT := 5; END_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Double\nVAR_IN_OUT x : INT; END_VAR\nx := x * 2;\nEND_FUNCTION_BLOCK\n` + prog('s : FB_Source; d : FB_Double;', 'd(x := s.n);'), 2)
+    expect(v(plc, 'MAIN.s.n')).toBe(20)
+  })
+
+  it('stores a negative constant in an unsigned variable with a warning', () => {
+    const plc = run(prog('u : UINT; big : ULINT; b : BYTE;', 'u := -1; b := -2;'))
+    expect(errors(plc)).toEqual([])
+    expect(warnings(plc)).toEqual(['-1 is stored in UINT, which has no negative numbers: it becomes 65535', '-2 is stored in BYTE, which has no negative numbers: it becomes 254'])
+    expect([v(plc, 'MAIN.u'), v(plc, 'MAIN.b')]).toEqual([65535, 254])
+    expect(errors(run(prog('b : BYTE;', 'b := 300;')))[0]).toMatch(/300 does not fit in BYTE/)
+  })
+
+  it('allows a string of length 0 and knows S_OK', () => {
+    const plc = good(prog('s : STRING(0); hr : HRESULT := -1; ok : BOOL;', "s := 'abc'; hr := S_OK; ok := SUCCEEDED(hr) AND FAILED(E_FAIL);"))
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.hr'), v(plc, 'MAIN.ok')]).toEqual(['', 0, true])
   })
 })

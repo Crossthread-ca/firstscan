@@ -178,7 +178,9 @@ export const ELEMENTARY: Record<string, Type> = {
   hresult: T.DINT, ulargeinteger: T.ULINT, filetime: T.ULINT,
   // simple names from Tc2_System, Tc2_Utilities and Tc2_EtherCAT
   t_amsnetid: { k: 'string', len: 23, wide: false }, t_amsport: T.UINT, t_ipv4addr: { k: 'string', len: 15, wide: false },
-  t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT,
+  t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT, dctime: T.ULINT,
+  // Tc3_JsonXml: a value in a parsed document, and a position in an object or an array
+  sjsonvalue: T.ULINT, sjsoniterator: T.ULINT, sjsonaiterator: T.ULINT,
 }
 
 export const strType = (len: number, wide = false): StringType =>
@@ -428,7 +430,7 @@ export function sizeOf(t: Type): number {
     default: return 0
   }
 }
-function alignOf(t: Type): number {
+export function alignOf(t: Type): number {
   switch (t.k) {
     case 'array': return alignOf(t.elem)
     case 'struct': return Math.max(1, ...t.fields.map(f => alignOf(f.type)))

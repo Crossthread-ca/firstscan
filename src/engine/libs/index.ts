@@ -3,7 +3,10 @@
 // but only when the project mentions one of the library's names: a project that uses no
 // motion blocks does not pay for the motion library.
 
+import { JSON_LIB } from './json'
 import { MC2 } from './mc2'
+import { MQTT_LIB } from './mqtt'
+import { TCPIP_LIB } from './tcpip'
 import { UTILITIES } from './utilities'
 
 export interface Library {
@@ -38,8 +41,11 @@ function library(file: string, covers: string[], text: string, needs: Library[] 
 
 const utilities = library('(Tc2_Utilities)', ['Tc2_System', 'Tc2_Utilities', 'Tc3_Module'], UTILITIES)
 const mc2 = library('(Tc2_MC2)', ['Tc2_MC2'], MC2)
+const json = library('(Tc3_JsonXml)', ['Tc3_JsonXml'], JSON_LIB)
+const mqtt = library('(Tc3_IotBase)', ['Tc3_IotBase'], MQTT_LIB)
+const tcpip = library('(Tc2_TcpIp)', ['Tc2_TcpIp'], TCPIP_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2]
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip]
 
 /** The libraries a project needs, in the order they have to be compiled. */
 export function librariesFor(files: { text: string }[]): Library[] {

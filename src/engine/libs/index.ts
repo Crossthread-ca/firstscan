@@ -7,6 +7,7 @@ import { JSON_LIB } from './json'
 import { MC2 } from './mc2'
 import { MQTT_LIB } from './mqtt'
 import { TCPIP_LIB } from './tcpip'
+import { XML_LIB } from './xml'
 import { UTILITIES } from './utilities'
 
 export interface Library {
@@ -44,8 +45,9 @@ const mc2 = library('(Tc2_MC2)', ['Tc2_MC2'], MC2)
 const json = library('(Tc3_JsonXml)', ['Tc3_JsonXml'], JSON_LIB)
 const mqtt = library('(Tc3_IotBase)', ['Tc3_IotBase'], MQTT_LIB)
 const tcpip = library('(Tc2_TcpIp)', ['Tc2_TcpIp'], TCPIP_LIB)
+const xml = library('(Tc3_JsonXml, XML)', ['Tc3_JsonXml'], XML_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip]
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml]
 
 /** The libraries a project needs, in the order they have to be compiled. */
 export function librariesFor(files: { text: string }[]): Library[] {

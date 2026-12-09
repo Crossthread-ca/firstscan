@@ -377,6 +377,32 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+// Tc3_Module: what every TwinCAT object has. Here nothing is counted and nothing is looked up;
+// the three methods are there so that blocks written for TwinCAT, which must have them, fit.
+TYPE GUID :
+STRUCT
+    Data1 : DWORD;
+    Data2 : WORD;
+    Data3 : WORD;
+    Data4 : ARRAY[0..7] OF BYTE;
+END_STRUCT
+END_TYPE
+TYPE IID : GUID; END_TYPE
+TYPE CLSID : GUID; END_TYPE
+
+INTERFACE ITcUnknown
+METHOD TcAddRef : UDINT
+END_METHOD
+METHOD TcQueryInterface : HRESULT
+VAR_INPUT
+    iid : REFERENCE TO IID;
+    pipItf : POINTER TO PVOID;
+END_VAR
+END_METHOD
+METHOD TcRelease : UDINT
+END_METHOD
+END_INTERFACE
+
 // Every interface can be asked for another one with __QUERYINTERFACE.
 INTERFACE IQueryInterface
 END_INTERFACE

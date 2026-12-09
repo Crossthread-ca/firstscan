@@ -199,6 +199,7 @@ export const ELEMENTARY: Record<string, Type> = {
   t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT, dctime: T.ULINT,
   // Tc3_JsonXml: a value in a parsed document, and a position in an object or an array
   sjsonvalue: T.ULINT, sjsoniterator: T.ULINT, sjsonaiterator: T.ULINT,
+  sxmlnode: T.ULINT, sxmlattribute: T.ULINT, sxmliterator: T.ULINT, otcid: T.UDINT,
 }
 
 export const strType = (len: number, wide = false): StringType =>

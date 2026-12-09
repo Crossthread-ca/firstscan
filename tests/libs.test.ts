@@ -1612,3 +1612,186 @@ describe('MQTT 5', () => {
     expect(v(plc, 'MAIN.nLate')).toBe(1)
   })
 })
+
+describe('XML: FB_XmlDomParser', () => {
+  it('reads a document: children by name and attribute, text, numbers, a path', () => {
+    const plc = good(prog(`x : FB_XmlDomParser; sDoc : STRING(400) := '<?xml version="1.0"?><!-- a plant --><Plant id="7"><Pump tag="P-101" on="true" flow="12.5">duty &amp; standby</Pump><Pump tag="P-102" on="no"><![CDATA[a < b]]></Pump><Tank><Level unit="%">67</Level></Tank></Plant>';
+      doc, root, p1, p2, level, none : SXmlNode; a : SXmlAttribute; rootName, t1, t2, tag2, unit, aName : STRING; flow : LREAL; on1, on2, bad : BOOL; id, lvl : DINT; r : REAL; n1, n2 : UDINT;`, `
+      doc := x.ParseDocument(sDoc);
+      root := x.GetRootNode(); rootName := x.NodeName(root);
+      id := x.AttributeAsInt(x.Attribute(root, 'id'));
+      p1 := x.ChildByName(root, 'Pump'); t1 := x.NodeText(p1);
+      p2 := x.ChildByAttribute(root, 'tag', 'P-102'); t2 := x.NodeText(p2); tag2 := x.AttributeText(x.Attribute(p2, 'tag'));
+      flow := x.AttributeAsDouble(x.Attribute(p1, 'flow')); r := x.AttributeAsFloat(x.Attribute(p1, 'flow'));
+      on1 := x.AttributeAsBool(x.Attribute(p1, 'on')); on2 := x.AttributeAsBool(x.Attribute(p2, 'on'));
+      level := x.FirstNodeByPath(root, 'Tank/Level'); lvl := x.NodeAsInt(level);
+      a := x.Attribute(level, 'unit'); unit := x.AttributeText(a); aName := x.AttributeName(a);
+      none := x.ChildByName(root, 'Valve');
+      n1 := x.GetNodeTextLength(p1); n2 := x.GetAttributeTextLength(a);
+      bad := x.ChildByAttributeAndName(root, 'tag', 'P-102', 'Tank') <> 0;`))
+    expect([v(plc, 'MAIN.rootName'), v(plc, 'MAIN.id'), v(plc, 'MAIN.t1'), v(plc, 'MAIN.t2'), v(plc, 'MAIN.tag2')]).toEqual(['Plant', 7, 'duty & standby', 'a < b', 'P-102'])
+    expect([v(plc, 'MAIN.flow'), v(plc, 'MAIN.r'), v(plc, 'MAIN.on1'), v(plc, 'MAIN.on2'), v(plc, 'MAIN.lvl'), v(plc, 'MAIN.unit'), v(plc, 'MAIN.aName')]).toEqual([12.5, 12.5, true, false, 67, '%', 'unit'])
+    expect([v(plc, 'MAIN.none'), v(plc, 'MAIN.n1'), v(plc, 'MAIN.n2'), v(plc, 'MAIN.bad')]).toEqual([0, 14, 1, false])
+    expect(v(plc, 'MAIN.doc')).not.toBe(0)
+  })
+
+  it('goes through children and attributes with iterators', () => {
+    const plc = good(prog(`x : FB_XmlDomParser; s : STRING(255) := '<L><M n="1">a</M><X/><M n="2">b</M><M n="3" k="z">c</M></L>'; root, node, sib : SXmlNode; it, it2 : SXmlIterator; at : SXmlAttribute;
+      all, names, attrs, viaSibling : STRING; n : INT; same, differ : BOOL;`, `
+      x.ParseDocument(s); root := x.GetRootNode();
+      node := x.ChildrenByName(root, it, 'M');
+      WHILE NOT x.IsEnd(it) DO
+        node := x.Node(it); all := CONCAT(all, x.NodeText(node)); n := n + 1;
+        it := x.Next(it);
+      END_WHILE
+      it := x.Begin(root); it2 := it; same := x.Compare(it, it2);
+      WHILE NOT x.IsEnd(it) DO names := CONCAT(names, x.NodeName(x.Node(it))); it := x.Next(it); END_WHILE
+      differ := NOT x.Compare(it, it2);
+      at := x.Attributes(x.ChildByAttribute(root, 'n', '3'), it);
+      WHILE NOT x.IsEnd(it) DO at := x.AttributeFromIterator(it); attrs := CONCAT(attrs, CONCAT(x.AttributeName(at), CONCAT('=', x.AttributeText(at)))); it := x.Next(it); END_WHILE
+      sib := x.Child(root);
+      WHILE sib <> 0 DO viaSibling := CONCAT(viaSibling, x.NodeName(sib)); sib := x.NextSiblingByName(sib, 'M'); END_WHILE`))
+    expect([v(plc, 'MAIN.all'), v(plc, 'MAIN.n'), v(plc, 'MAIN.names'), v(plc, 'MAIN.attrs'), v(plc, 'MAIN.viaSibling')]).toEqual(['abc', 3, 'MXMM', 'n=3k=z', 'MMM'])
+    expect([v(plc, 'MAIN.same'), v(plc, 'MAIN.differ')]).toEqual([true, true])
+  })
+
+  it('builds and changes a document and writes it out', () => {
+    const plc = good(prog(`x : FB_XmlDomParser; doc, root, pump, copy, first : SXmlNode; a : SXmlAttribute; out, part : STRING(600); small : STRING(10); n, nSmall, len : UDINT; removed, noSuch : BOOL; bDone : BOOL;`, `
+      IF NOT bDone THEN
+        bDone := TRUE;
+        doc := x.GetDocumentNode();
+        root := x.AppendNode(doc, 'Plant');
+        pump := x.AppendChild(root, 'Pump', 'duty <1>', FALSE);
+        x.AppendAttribute(pump, 'tag', 'P-"101"');
+        x.AppendAttributeAsBool(pump, 'on', TRUE);
+        x.AppendAttributeAsDouble(pump, 'flow', 12.5);
+        a := x.AppendAttributeAsInt(pump, 'starts', -3);
+        x.InsertAttribute(pump, a, 'spare');
+        x.AppendChildAsInt(root, 'Count', 42);
+        x.AppendChildAsDouble(root, 'Tenth', 0.1);
+        x.AppendChildAsFloat(root, 'Half', 0.5);
+        x.AppendChild(root, 'Note', 'a < b', TRUE);
+        copy := x.AppendCopy(root, pump);
+        x.SetAttribute(x.Attribute(copy, 'tag'), 'P-102');
+        x.SetChild(copy, 'standby', FALSE);
+        first := x.InsertChild(root, pump, 'First');
+        x.AppendNode(root, 'Gone'); removed := x.RemoveChildByName(root, 'Gone'); noSuch := x.RemoveChildByName(root, 'Gone');
+        len := x.GetDocumentLength();
+        n := x.CopyDocument(out, SIZEOF(out));
+        nSmall := x.CopyDocument(small, SIZEOF(small));
+        x.CopyNodeXml(copy, part, SIZEOF(part));
+      END_IF`))
+    expect(v(plc, 'MAIN.out')).toBe('<Plant><First /><Pump tag="P-&quot;101&quot;" on="true" flow="12.5" spare="" starts="-3">duty &lt;1&gt;</Pump><Count>42</Count><Tenth>0.10000000000000001</Tenth><Half>0.5</Half>'
+      + '<Note><![CDATA[a < b]]></Note><Pump tag="P-102" on="true" flow="12.5" spare="" starts="-3">standby</Pump></Plant>')
+    expect(v(plc, 'MAIN.part')).toBe('<Pump tag="P-102" on="true" flow="12.5" spare="" starts="-3">standby</Pump>')
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.len'), v(plc, 'MAIN.nSmall'), v(plc, 'MAIN.small'), v(plc, 'MAIN.removed'), v(plc, 'MAIN.noSuch')]).toEqual([v(plc, 'MAIN.out').length + 1, v(plc, 'MAIN.out').length, 0, '', true, false])
+  })
+
+  it('says no to what is not XML, and to files', () => {
+    const plc = good(prog(`x : FB_XmlDomParser; a, b, c, d : SXmlNode; s1 : STRING := '<a><b></a>'; s2 : STRING := 'just text'; s3 : STRING := '<a x=1/>'; s4 : STRING := '<ok/>'; f : BOOL; go : BOOL := TRUE; hr : HRESULT; name : STRING := 'c:\\\\doc.xml';`, `
+      a := x.ParseDocument(s1); b := x.ParseDocument(s2); c := x.ParseDocument(s3); d := x.ParseDocument(s4);
+      f := x.LoadDocumentFromFile(name, go, hrErrorCode => hr);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.f')]).toEqual([0, 0, 0, false])
+    expect(v(plc, 'MAIN.d')).not.toBe(0)
+    expect(v(plc, 'MAIN.hr')).toBeLessThan(0)
+  })
+})
+
+describe('JSON: FB_JsonSaxReader', () => {
+  const HANDLER = `FUNCTION_BLOCK FB_Trace IMPLEMENTS ITcJsonSaxHandler
+VAR_INPUT nStopAt : INT; END_VAR
+VAR_OUTPUT sTrace : STRING(400); nCalls : INT; END_VAR
+METHOD Add : HRESULT
+VAR_INPUT s : STRING(80); END_VAR
+nCalls := nCalls + 1;
+sTrace := CONCAT(sTrace, CONCAT(s, ' '));
+IF nStopAt > 0 AND nCalls >= nStopAt THEN Add := 1; END_IF
+END_METHOD
+METHOD OnStartObject : HRESULT
+OnStartObject := Add('{');
+END_METHOD
+METHOD OnEndObject : HRESULT
+OnEndObject := Add('}');
+END_METHOD
+METHOD OnStartArray : HRESULT
+OnStartArray := Add('[');
+END_METHOD
+METHOD OnEndArray : HRESULT
+OnEndArray := Add(']');
+END_METHOD
+METHOD OnKey : HRESULT
+VAR_IN_OUT CONSTANT key : STRING; END_VAR
+VAR_INPUT len : UDINT; END_VAR
+OnKey := Add(CONCAT(key, CONCAT(':', UDINT_TO_STRING(len))));
+END_METHOD
+METHOD OnString : HRESULT
+VAR_IN_OUT CONSTANT value : STRING; END_VAR
+VAR_INPUT len : UDINT; END_VAR
+OnString := Add(CONCAT('s=', value));
+END_METHOD
+METHOD OnBool : HRESULT
+VAR_INPUT value : BOOL; END_VAR
+OnBool := Add(CONCAT('b=', BOOL_TO_STRING(value)));
+END_METHOD
+METHOD OnDint : HRESULT
+VAR_INPUT value : DINT; END_VAR
+OnDint := Add(CONCAT('d=', DINT_TO_STRING(value)));
+END_METHOD
+METHOD OnUdint : HRESULT
+VAR_INPUT value : UDINT; END_VAR
+OnUdint := Add(CONCAT('u=', UDINT_TO_STRING(value)));
+END_METHOD
+METHOD OnLint : HRESULT
+VAR_INPUT value : LINT; END_VAR
+OnLint := Add(CONCAT('l=', LINT_TO_STRING(value)));
+END_METHOD
+METHOD OnUlint : HRESULT
+VAR_INPUT value : ULINT; END_VAR
+OnUlint := Add(CONCAT('ul=', ULINT_TO_STRING(value)));
+END_METHOD
+METHOD OnLreal : HRESULT
+VAR_INPUT value : LREAL; END_VAR
+OnLreal := Add(CONCAT('f=', LREAL_TO_STRING(value)));
+END_METHOD
+METHOD OnNull : HRESULT
+OnNull := Add('null');
+END_METHOD
+METHOD TcAddRef : UDINT
+END_METHOD
+METHOD TcRelease : UDINT
+END_METHOD
+METHOD TcQueryInterface : HRESULT
+VAR_INPUT iid : REFERENCE TO IID; pipItf : POINTER TO PVOID; END_VAR
+END_METHOD
+END_FUNCTION_BLOCK
+`
+  it('tells a handler every piece of a document, in order', () => {
+    const plc = good(HANDLER + prog(`r : FB_JsonSaxReader; h : FB_Trace; doc : STRING(255) := '{"name":"P-101","run":true,"n":-5,"big":5000000000,"neg":-5000000000,"count":42,"f":1.5,"list":[1,null]}'; ok : BOOL; hr : HRESULT; bDone : BOOL;`,
+      'IF NOT bDone THEN bDone := TRUE; ok := r.Parse(sJson := doc, ipHdl := h, hrErrorCode => hr); END_IF'))
+    expect(v(plc, 'MAIN.h.sTrace')).toBe('{ name:4 s=P-101 run:3 b=TRUE n:1 d=-5 big:3 ul=5000000000 neg:3 l=-5000000000 count:5 u=42 f:1 f=1.5 list:4 [ u=1 null ] } ')
+    expect([v(plc, 'MAIN.ok'), v(plc, 'MAIN.hr')]).toEqual([true, 0])
+  })
+
+  it('stops when the handler says so, and refuses what is not JSON', () => {
+    const plc = good(HANDLER + prog(`r : FB_JsonSaxReader; h, h2 : FB_Trace; doc : STRING := '{"a":1,"b":2}'; bad : STRING := '{"a":}'; ok, ok2 : BOOL; hr, hr2 : HRESULT; bDone : BOOL;`,
+      'IF NOT bDone THEN bDone := TRUE; h.nStopAt := 3; ok := r.Parse(sJson := doc, ipHdl := h, hrErrorCode => hr); ok2 := r.Parse(sJson := bad, ipHdl := h2, hrErrorCode => hr2); END_IF'))
+    expect([v(plc, 'MAIN.h.sTrace'), v(plc, 'MAIN.ok'), v(plc, 'MAIN.hr')]).toEqual(['{ a:1 u=1 ', false, 1])
+    expect([v(plc, 'MAIN.h2.sTrace'), v(plc, 'MAIN.ok2')]).toEqual(['', false])
+    expect(v(plc, 'MAIN.hr2')).toBeLessThan(0)
+  })
+
+  it('decodes dates and bytes written as text', () => {
+    const plc = good(prog(`r : FB_JsonSaxReader; dt : DT; okDt, noDt, isIso, isB64, isHex, okB, okH, tooSmall : BOOL; buf : ARRAY[0..7] OF BYTE; n : DINT := 8; hexBuf : ARRAY[0..3] OF BYTE; nHex : DINT := 4; tiny : ARRAY[0..1] OF BYTE; nTiny : DINT := 2; dc : DCTIME;`, `
+      okDt := r.DecodeDateTime('2017-04-04T12:42:42', nDT => dt); noDt := r.DecodeDateTime('yesterday');
+      r.DecodeDcTime('2000-01-01T00:00:01', nDC => dc);
+      isIso := r.IsISO8601TimeFormat('2017-04-04T12:42:42'); isB64 := r.IsBase64('aGVsbG8='); isHex := r.IsHexBinary('0AFF');
+      IF n = 8 THEN okB := r.DecodeBase64('aGVsbG8=', ADR(buf), n); END_IF
+      IF nHex = 4 THEN okH := r.DecodeHexBinary('0AFF', ADR(hexBuf), nHex); END_IF
+      IF nTiny = 2 THEN tooSmall := NOT r.DecodeBase64('aGVsbG8=', ADR(tiny), nTiny); END_IF`))
+    expect([v(plc, 'MAIN.okDt'), v(plc, 'MAIN.noDt'), v(plc, 'MAIN.isIso'), v(plc, 'MAIN.isB64'), v(plc, 'MAIN.isHex')]).toEqual([true, false, true, true, true])
+    expect(v(plc, 'MAIN.dt')).toBe(Date.UTC(2017, 3, 4, 12, 42, 42) / 1000)
+    expect(v(plc, 'MAIN.dc')).toBe(1e9)
+    expect([v(plc, 'MAIN.okB'), v(plc, 'MAIN.n'), v(plc, 'MAIN.buf').slice(0, 5)]).toEqual([true, 5, [104, 101, 108, 108, 111]])
+    expect([v(plc, 'MAIN.okH'), v(plc, 'MAIN.nHex'), v(plc, 'MAIN.hexBuf').slice(0, 2), v(plc, 'MAIN.tooSmall')]).toEqual([true, 2, [10, 255], true])
+  })
+})

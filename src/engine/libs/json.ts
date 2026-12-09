@@ -579,9 +579,63 @@ function symbolOp(_fr: Frame, c: Compiler, op: string, a: any, b: any, x: any, y
   return 0
 }
 
+// ───────── FB_JsonSaxReader ─────────
+// The reader goes through a document and tells a handler what it meets, piece by piece. Here the
+// document is read in one go and its pieces are kept; the block then calls the handler for each.
+
+/** One piece: 1 object starts, 2 object ends, 3 array starts, 4 array ends, 5 key, 6 string, 7 DINT, 8 UDINT, 9 LINT, 10 ULINT, 11 LREAL, 12 BOOL, 13 null. */
+interface Piece { k: number; n?: number; s?: string }
+const reader = (self: Obj): { pieces: Piece[] } => native(self, () => ({ pieces: [] }))
+
+function pieces(n: JNode, out: Piece[]) {
+  switch (n.k) {
+    case 'obj': out.push({ k: 1 }); for (const [key, v] of n.v as Members) { out.push({ k: 5, s: key }); pieces(v, out) } out.push({ k: 2 }); break
+    case 'arr': out.push({ k: 3 }); for (const v of n.v as JNode[]) pieces(v, out); out.push({ k: 4 }); break
+    case 'str': out.push({ k: 6, s: n.v }); break
+    case 'bool': out.push({ k: 12, n: n.v ? 1 : 0 }); break
+    case 'num':
+      // a whole number without a sign is unsigned, one below zero signed; each in 32 bits when it fits
+      if (!n.int) out.push({ k: 11, n: n.v })
+      else if (n.v < 0) out.push({ k: n.v >= -2147483648 ? 7 : 9, n: n.v })
+      else out.push({ k: n.v <= 4294967295 ? 8 : 10, n: n.v })
+      break
+    default: out.push({ k: 13 })
+  }
+}
+
+function readerOp(fr: Frame, op: string, a: any, b: any, x: any): any {
+  switch (op) {
+    case 'parse': {
+      const r = reader(fr.self), n = parseJson(String(a))
+      r.pieces = []
+      if (!n) return -1
+      pieces(n, r.pieces)
+      return r.pieces.length
+    }
+    case 'kind': return reader(fr.self).pieces[Number(a)]?.k ?? 0
+    case 'num': return reader(fr.self).pieces[Number(a)]?.n ?? 0
+    case 'str': return reader(fr.self).pieces[Number(a)]?.s ?? ''
+    case 'len': return reader(fr.self).pieces[Number(a)]?.s?.length ?? 0
+    // what a string holds: a = the string
+    case 'isIso': return ISO.test(String(a)) ? 1 : 0
+    case 'isBase64': return unbase64(String(a)) ? 1 : 0
+    case 'isHex': return unhex(String(a)) ? 1 : 0
+    case 'dt': { const ms = isoMs(String(a)); return ms === null ? -1 : Math.max(0, Math.floor(ms / 1000)) }
+    case 'dc': { const ms = isoMs(String(a)); return ms === null ? -1 : Math.max(0, (ms - DC_2000) * 1e6 + isoFraction(String(a), 9)) }
+    case 'ft': { const ms = isoMs(String(a)); return ms === null ? -1 : (ms + FT_1970) * 1e4 + isoFraction(String(a), 7) }
+    // b = where the bytes go, x = the room there
+    case 'base64': { const bytes = unbase64(String(a)); return bytes ? putBytes(b, Number(x), bytes) : -1 }
+    case 'hex': { const bytes = unhex(String(a)); return bytes ? putBytes(b, Number(x), bytes) : -1 }
+  }
+  return 0
+}
+
 const STR255 = strType(255)
 const ARGS = ['op', 'a', 'b', 'c', 'd', 'e']
 export const JSON_NATIVES: Record<string, NativeDef> = {
+  __fs_jr: fn('__FS_JR', ['op', 'a', 'b', 'c'], 'sxxx', T.LINT, (fr, _c, op, a, b, x) => Number(readerOp(fr, op, a, b, x)) || 0, 1),
+  __fs_jr_f: fn('__FS_JR_F', ['op', 'a'], 'sx', T.LREAL, (fr, _c, op, a) => Number(readerOp(fr, op, a, 0, 0)) || 0, 1),
+  __fs_jr_s: fn('__FS_JR_S', ['op', 'a'], 'sx', strType(4095), (fr, _c, op, a) => String(readerOp(fr, op, a, 0, 0)), 1),
   __fs_jw: fn('__FS_JW', ARGS, 'sxxxxx', T.DINT, (fr, c, op, a, b, x, y, z) => Number(writerOp(fr, c, op, a, b, x, y, z)) || 0, 1),
   __fs_jw_s: fn('__FS_JW_S', ARGS, 'sxxxxx', STR255, (fr, c, op, a, b, x, y, z) => String(writerOp(fr, c, op, a, b, x, y, z)), 1),
   __fs_jd: fn('__FS_JD', ARGS, 'sxxxxx', T.ULINT, (fr, c, op, a, b, x, y) => Number(domOp(fr, c, op, a, b, x, y)) || 0, 1),
@@ -795,6 +849,209 @@ END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_JsonDynDomParser EXTENDS FB_JsonDomParser
+END_FUNCTION_BLOCK
+
+// What FB_JsonSaxReader.Parse tells about the document it reads, one call for each piece of it.
+// A method that does not return S_OK stops the reading.
+INTERFACE ITcJsonSaxHandler EXTENDS ITcUnknown
+METHOD OnStartObject : HRESULT
+END_METHOD
+METHOD OnEndObject : HRESULT
+END_METHOD
+METHOD OnStartArray : HRESULT
+END_METHOD
+METHOD OnEndArray : HRESULT
+END_METHOD
+METHOD OnKey : HRESULT
+VAR_IN_OUT CONSTANT
+    key : STRING;
+END_VAR
+VAR_INPUT
+    len : UDINT;
+END_VAR
+END_METHOD
+METHOD OnString : HRESULT
+VAR_IN_OUT CONSTANT
+    value : STRING;
+END_VAR
+VAR_INPUT
+    len : UDINT;
+END_VAR
+END_METHOD
+METHOD OnBool : HRESULT
+VAR_INPUT
+    value : BOOL;
+END_VAR
+END_METHOD
+METHOD OnDint : HRESULT
+VAR_INPUT
+    value : DINT;
+END_VAR
+END_METHOD
+METHOD OnUdint : HRESULT
+VAR_INPUT
+    value : UDINT;
+END_VAR
+END_METHOD
+METHOD OnLint : HRESULT
+VAR_INPUT
+    value : LINT;
+END_VAR
+END_METHOD
+METHOD OnUlint : HRESULT
+VAR_INPUT
+    value : ULINT;
+END_VAR
+END_METHOD
+METHOD OnLreal : HRESULT
+VAR_INPUT
+    value : LREAL;
+END_VAR
+END_METHOD
+METHOD OnNull : HRESULT
+END_METHOD
+END_INTERFACE
+
+// Reads a JSON document piece by piece and calls a handler for each piece.
+FUNCTION_BLOCK FB_JsonSaxReader
+VAR_OUTPUT
+    initStatus : HRESULT;
+END_VAR
+VAR
+    {attribute 'hide'} _n : LINT;
+    {attribute 'hide'} _i : LINT;
+    {attribute 'hide'} _hr : HRESULT;
+    {attribute 'hide'} _s : STRING(4095);
+END_VAR
+
+METHOD Parse : BOOL
+VAR_IN_OUT CONSTANT
+    sJson : STRING;
+END_VAR
+VAR_INPUT
+    ipHdl : ITcJsonSaxHandler;
+END_VAR
+VAR_OUTPUT
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('parse', sJson);
+IF _n < 0 OR ipHdl = 0 THEN
+    hrErrorCode := -2147467259;         // not JSON, or nobody to tell
+    RETURN;
+END_IF
+_i := 0;
+_hr := 0;
+WHILE _i < _n AND _hr = 0 DO
+    CASE LINT_TO_INT(__FS_JR('kind', _i)) OF
+        1: _hr := ipHdl.OnStartObject();
+        2: _hr := ipHdl.OnEndObject();
+        3: _hr := ipHdl.OnStartArray();
+        4: _hr := ipHdl.OnEndArray();
+        5: _s := __FS_JR_S('str', _i); _hr := ipHdl.OnKey(key := _s, len := LINT_TO_UDINT(__FS_JR('len', _i)));
+        6: _s := __FS_JR_S('str', _i); _hr := ipHdl.OnString(value := _s, len := LINT_TO_UDINT(__FS_JR('len', _i)));
+        7: _hr := ipHdl.OnDint(LINT_TO_DINT(__FS_JR('num', _i)));
+        8: _hr := ipHdl.OnUdint(LINT_TO_UDINT(__FS_JR('num', _i)));
+        9: _hr := ipHdl.OnLint(__FS_JR('num', _i));
+        10: _hr := ipHdl.OnUlint(LINT_TO_ULINT(__FS_JR('num', _i)));
+        11: _hr := ipHdl.OnLreal(__FS_JR_F('num', _i));
+        12: _hr := ipHdl.OnBool(__FS_JR('num', _i) <> 0);
+        13: _hr := ipHdl.OnNull();
+    END_CASE
+    _i := _i + 1;
+END_WHILE
+hrErrorCode := _hr;
+Parse := _hr = 0;
+END_METHOD
+
+METHOD IsBase64 : BOOL
+VAR_IN_OUT CONSTANT
+    sBase64 : STRING;
+END_VAR
+IsBase64 := __FS_JR('isBase64', sBase64) <> 0;
+END_METHOD
+
+METHOD IsHexBinary : BOOL
+VAR_IN_OUT CONSTANT
+    sHex : STRING;
+END_VAR
+IsHexBinary := __FS_JR('isHex', sHex) <> 0;
+END_METHOD
+
+METHOD IsISO8601TimeFormat : BOOL
+VAR_IN_OUT CONSTANT
+    sDT : STRING;
+END_VAR
+IsISO8601TimeFormat := __FS_JR('isIso', sDT) <> 0;
+END_METHOD
+
+METHOD DecodeBase64 : BOOL
+VAR_INPUT
+    sBase64 : STRING;
+    pBytes : POINTER TO BYTE;
+    nBytes : REFERENCE TO DINT;         // in: the room at pBytes; out: how many bytes were written
+END_VAR
+VAR_OUTPUT
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('base64', sBase64, pBytes, nBytes);
+DecodeBase64 := _n >= 0;
+IF DecodeBase64 THEN nBytes := LINT_TO_DINT(_n); ELSE hrErrorCode := -2147467259; END_IF
+END_METHOD
+
+METHOD DecodeHexBinary : BOOL
+VAR_IN_OUT CONSTANT
+    sHex : STRING;
+END_VAR
+VAR_INPUT
+    pBytes : POINTER TO BYTE;
+    nBytes : REFERENCE TO DINT;
+END_VAR
+VAR_OUTPUT
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('hex', sHex, pBytes, nBytes);
+DecodeHexBinary := _n >= 0;
+IF DecodeHexBinary THEN nBytes := LINT_TO_DINT(_n); ELSE hrErrorCode := -2147467259; END_IF
+END_METHOD
+
+METHOD DecodeDateTime : BOOL
+VAR_IN_OUT CONSTANT
+    sDT : STRING;
+END_VAR
+VAR_OUTPUT
+    nDT : DATE_AND_TIME;
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('dt', sDT);
+DecodeDateTime := _n >= 0;
+IF DecodeDateTime THEN nDT := UDINT_TO_DT(LINT_TO_UDINT(_n)); ELSE hrErrorCode := -2147467259; END_IF
+END_METHOD
+
+METHOD DecodeDcTime : BOOL
+VAR_IN_OUT CONSTANT
+    sDC : STRING;
+END_VAR
+VAR_OUTPUT
+    nDC : DCTIME;
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('dc', sDC);
+DecodeDcTime := _n >= 0;
+IF DecodeDcTime THEN nDC := LINT_TO_ULINT(_n); ELSE hrErrorCode := -2147467259; END_IF
+END_METHOD
+
+METHOD DecodeFileTime : BOOL
+VAR_IN_OUT CONSTANT
+    sFT : STRING;
+END_VAR
+VAR_OUTPUT
+    nFT : T_FILETIME64;
+    hrErrorCode : HRESULT;
+END_VAR
+_n := __FS_JR('ft', sFT);
+DecodeFileTime := _n >= 0;
+IF DecodeFileTime THEN nFT := LINT_TO_ULINT(_n); ELSE hrErrorCode := -2147467259; END_IF
+END_METHOD
 END_FUNCTION_BLOCK
 
 // Turns a PLC variable into JSON by its type, and JSON back into a variable.

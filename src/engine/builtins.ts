@@ -8,6 +8,7 @@ import { NATIVES } from './libs/natives'
 import { JSON_NATIVES } from './libs/json'
 import { MQTT_NATIVES } from './libs/mqtt'
 import { NET_NATIVES } from './libs/tcpip'
+import { XML_NATIVES } from './libs/xml'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
@@ -426,7 +427,7 @@ const DEFS: Record<string, Def> = {
 }
 DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
 // the native parts of the libraries in ./libs
-Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES)
+Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES, XML_NATIVES)
 
 // ANY_TO_INT(x) converts from whatever x is
 const CONV_SRC = new Set([...Object.keys(ELEMENTARY), 'any'])

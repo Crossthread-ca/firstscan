@@ -28,6 +28,8 @@ export interface DeviceInfo { id: string; name: string; kind: string; status: 'r
 
 export interface Device {
   readonly id: string
+  /** Goes up whenever the list of tags changed (a controller was browsed, a PLC was reset). */
+  tagsVersion?: number
   info(): DeviceInfo
   /** Tags with names relative to the device. */
   tags(): Omit<TagInfo, 'path' | 'device'>[]
@@ -58,6 +60,8 @@ export class SimDevice implements Device {
   plc: Plc
   model: SceneModel | null = null
   private name: string
+  /** Goes up when the PLC memory was rebuilt, so anything holding on to it knows to look again. */
+  generation = 0
   private running = true
   private last = 0
   private acc = 0
@@ -77,6 +81,7 @@ export class SimDevice implements Device {
   }
 
   private bind() {
+    this.generation++
     this.syms.clear(); this.simRead.clear(); this.simWrite.clear()
     this.list = []
     const plc = this.plc
@@ -152,6 +157,7 @@ export class SimDevice implements Device {
       if (!plc.scan()) break
     }
   }
+  get isRunning() { return this.running && this.plc.ok && !this.plc.fault }
   start() { this.running = true }
   stop() { this.running = false }
   reset() { this.plc.reset(); this.model?.reset(); this.bind(); this.acc = 0 }
@@ -234,7 +240,7 @@ export interface GatewayState {
   series?: Series[]
 }
 
-export type Update = { values: Record<string, [TagValue['v'], Quality, number]>; alarms: boolean; devices: boolean }
+export type Update = { values: Record<string, [TagValue['v'], Quality, number]>; alarms: boolean; devices: boolean; tags?: boolean }
 
 export class Gateway {
   name = 'FirstScan Gateway'
@@ -251,6 +257,7 @@ export class Gateway {
   private listeners = new Set<(u: Update) => void>()
   private lastStored = new Map<string, { t: number; v: number }>()
   private lastStatus = ''
+  private tagVersions = new Map<string, number>()
 
   addDevice(d: Device) {
     this.devices.set(d.id, d)
@@ -268,6 +275,11 @@ export class Gateway {
     const update: Update = { values: {}, alarms: false, devices: false }
     for (const d of this.devices.values()) {
       d.tick(now)
+      if (d.tagsVersion !== undefined && d.tagsVersion !== this.tagVersions.get(d.id)) {
+        this.tagVersions.set(d.id, d.tagsVersion)
+        this.refreshTags(d)
+        update.tags = true
+      }
       const bad = d.info().status === 'fault'
       for (const [path, info] of this.infos) {
         if (info.device !== d.id) continue
@@ -292,7 +304,7 @@ export class Gateway {
     const status = [...this.devices.values()].map(d => d.info().status).join()
     if (status !== this.lastStatus) { this.lastStatus = status; update.devices = true }
     update.alarms = this.evaluateAlarms(now)
-    if (Object.keys(update.values).length || update.alarms || update.devices) for (const l of this.listeners) l(update)
+    if (Object.keys(update.values).length || update.alarms || update.devices || update.tags) for (const l of this.listeners) l(update)
     return update
   }
 

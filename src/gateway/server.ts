@@ -205,11 +205,11 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
     })
   })
   let pending: Update = { values: {}, alarms: false, devices: false }
-  gw.onUpdate(u => { Object.assign(pending.values, u.values); pending.alarms ||= u.alarms; pending.devices ||= u.devices })
+  gw.onUpdate(u => { Object.assign(pending.values, u.values); pending.alarms ||= u.alarms; pending.devices ||= u.devices; if (u.tags) pending.tags = true })
   const tickTimer = setInterval(() => { try { gw.tick(Date.now()) } catch (e) { log(`Gateway error: ${(e as Error).message}`) } }, 100)
   const pushTimer = setInterval(() => {
     if (!clients.size) { pending = { values: {}, alarms: false, devices: false }; return }
-    if (!Object.keys(pending.values).length && !pending.alarms && !pending.devices) return
+    if (!Object.keys(pending.values).length && !pending.alarms && !pending.devices && !pending.tags) return
     const text = JSON.stringify(pending)
     pending = { values: {}, alarms: false, devices: false }
     for (const ws of clients) if (ws.readyState === 1 && ws.bufferedAmount < 4_000_000) ws.send(text)

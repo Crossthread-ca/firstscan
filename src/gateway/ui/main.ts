@@ -381,7 +381,9 @@ function devicesPage(): Page {
           d.status === 'running' ? h('button', { class: 'btn', onclick: act('stop', 'Stopped') }, 'Stop') : h('button', { class: 'btn', onclick: act('start', 'Started') }, 'Start'),
           h('button', { class: 'btn', onclick: act('reset', 'Reset: all variables are back at their start values') }, 'Reset (cold start)')) : null))
     }
-    host.append(h('div', { class: 'gw-card gw-note' }, h('b', null, 'Connecting real controllers'), h('p', null, 'This version runs simulated PLCs: your Structured Text project, executed by the FirstScan engine. Start the gateway with --project <folder> to run your own code. Reading real Beckhoff controllers over ADS is the next step on the roadmap.')))
+    host.append(h('div', { class: 'gw-card gw-note' }, h('b', null, 'Adding devices'),
+      h('p', null, 'Devices are chosen when the gateway starts. Run your own Structured Text as a simulated PLC with --project <folder>. Read a Beckhoff controller over ADS with --ads <address> --ads-net-id <its AMS Net ID>; the controller needs a route for this computer. Let the simulated PLC answer on ADS itself with --serve-ads.'),
+      h('p', null, 'ADS support is new: it is tested against an independent open-source ADS client, not yet against a physical controller.')))
   }
   return { title: 'Devices', build(h0) { host = h0; paint() }, every: paint }
 }
@@ -439,6 +441,17 @@ function paintBell() {
 async function refreshAlarms() {
   const a = await rpc<typeof alarms>('alarms')
   if (a) { alarms = a; paintBell(); if (page?.title === 'Alarms' || page?.title === 'Overview') page.every?.() }
+}
+/** A device was browsed or reset: its list of tags changed. */
+async function reloadTags() {
+  const t = await rpc<TagX[]>('tags')
+  if (!t) return
+  tags = t.sort((a, b) => a.path.localeCompare(b.path))
+  byPath.clear()
+  for (const x of tags) byPath.set(x.path, x)
+  for (const p of [...values.keys()]) if (!byPath.has(p)) values.delete(p)
+  await refreshStatus()
+  if (!pageHost.querySelector('input:focus')) go()
 }
 async function refreshStatus() {
   const s = await rpc('status')
@@ -522,6 +535,7 @@ async function start() {
     if (changed.length) page?.onValues?.(changed)
     if (u.alarms) refreshAlarms()
     if (u.devices) refreshStatus()
+    if (u.tags) reloadTags()
   }, up => {
     linkUp = up
     linkEl.className = 'gw-link-state' + (up ? ' up' : ' down')

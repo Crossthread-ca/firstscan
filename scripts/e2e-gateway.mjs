@@ -36,9 +36,10 @@ await page.goto(url + '#process'); await page.waitForTimeout(1200)
 check('the process screen draws the station', (await page.locator('.gw-stage svg').count()) === 1)
 const svgText = sel => page.locator(sel).first().textContent()
 const levelText = () => page.locator('.gw-stage .sc-readout', { hasText: '%' }).first().textContent()
-const lvl1 = await levelText()
-await page.waitForTimeout(2500)
-check('the level moves', (await levelText()) !== lvl1, `${lvl1} → ${await levelText()}`)
+// several readings: two alone can match when the level turns around in between
+const levels = []
+for (let i = 0; i < 6; i++) { levels.push(await levelText()); await page.waitForTimeout(700) }
+check('the level moves', new Set(levels).size > 1, levels.join(' → '))
 await page.locator('#sp-GVL_HMI\\.fStartLevel').fill('55')
 await page.locator('#sp-GVL_HMI\\.fStartLevel').press('Tab')
 await page.waitForTimeout(700)

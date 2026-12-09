@@ -210,8 +210,10 @@ Ideas and bug reports are welcome as issues. See [CONTRIBUTING.md](CONTRIBUTING.
 ## Pictures and models
 
 The picture behind the gateway's sign-in page is an illustration generated with an image model
-(`tools/make_art.py`), not a photograph of a real installation. The 3D view is built from simple shapes;
-a `pump.glb` placed in `src/gateway/ui/assets/models/` replaces the built-in pump.
+(`tools/make_art.py`), not a photograph of a real installation. The pump in the 3D view is a model
+generated with [Meshy](https://www.meshy.ai) from a reference picture made the same way; the rest of
+that scene is built from simple shapes. To use your own pump, replace
+`src/gateway/ui/assets/models/pump.glb` (the folder's README says what the view expects).
 
 ## Licence
 

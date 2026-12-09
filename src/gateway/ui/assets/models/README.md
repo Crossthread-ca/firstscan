@@ -1,8 +1,14 @@
 # 3D models for the plant view
 
-Put `pump.glb` here and the 3D view of the pump station uses it for both pumps instead of the
-built-in shapes. The model is scaled to about 1.5 m and stood on the ground automatically.
+`pump.glb` is the pump in the 3D view of the pump station, used for both pumps. It was generated
+with Meshy (image to 3D) from `art/raw/pump-ref.png`, a reference picture made by
+`tools/make_art.py pump-ref`. It was then remeshed in Meshy to 30,000 triangles, and its textures
+were shrunk to 1K JPEG with `tools/shrink_glb.mjs`.
 
-Keep it light: a few thousand triangles and a 1K texture are plenty at this size on screen.
-`art/raw/pump-ref.png` (made by `tools/make_art.py pump-ref`) is the reference picture used to
-generate the model.
+To use another model, replace the file. The view expects the pump end of the model at +x with the
+suction nozzle pointing that way, and the discharge nozzle pointing up. It scales the model to
+1.9 m long, stands it on its base, and lays the pipes to the two nozzles, which it finds from the
+shape. Without the file the view falls back to built-in shapes.
+
+Keep it light: the file is fetched when someone opens the 3D view. A few tens of thousands of
+triangles and 1K textures are plenty at this size on screen.

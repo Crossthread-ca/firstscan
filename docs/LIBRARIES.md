@@ -69,6 +69,8 @@ types (`MC_Direction`, `MC_BufferMode`, `MC_HomingMode`, `E_JogMode`, `MC_AxisSt
 `ST_AxisStatus`, `NCTOPLC_AXIS_REF`, `PLCTONC_AXIS_REF`, `ST_MoveOptions` and the other option
 structures) and `DEFAULT_HOME_POSITION`.
 
+![A move there and back in the playground: the position, and the velocity as a trapezoid](motion.png)
+
 Declare an `AXIS_REF` and it is an axis: no NC, no drive, no mapping. The blocks follow the PLCopen
 rules that the Beckhoff library follows: a rising edge of `Execute` starts a command, a new command
 takes over from the one before (which then says `CommandAborted`), `MC_Stop` keeps the axis until its

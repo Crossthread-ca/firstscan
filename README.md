@@ -163,6 +163,9 @@ or add them to a TwinCAT project with *Add > Existing Item*.
   - Tc2_MC2: motion on a simulated axis. `MC_Power`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
     `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog` and the reading blocks move an `AXIS_REF` with a
     trapezoidal profile, without a drive or the NC
+
+![Motion in the playground: an axis moving there and back, position and velocity in the scope](docs/motion.png)
+
 - A TcUnit-compatible test library: `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`,
   `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`
 

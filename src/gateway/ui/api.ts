@@ -74,6 +74,8 @@ class LocalApi implements Api {
 
 /** A real gateway answers on api/me; anything else means this page was opened on its own. */
 export async function connect(): Promise<Api> {
+  // the demo build is published as a plain page: there is no gateway to ask
+  if (import.meta.env.MODE === 'demo') return new LocalApi()
   try {
     const res = await fetch('api/me', { credentials: 'same-origin' })
     if (res.ok && (res.headers.get('content-type') ?? '').includes('json')) {

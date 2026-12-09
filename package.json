@@ -1,11 +1,11 @@
 {
   "name": "firstscan",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Run, check and test TwinCAT-style Structured Text without a PLC: in the browser, from one HTML file, or on the command line.",
+  "description": "Run, check and test TwinCAT-style Structured Text without a PLC, and watch it from a gateway with live tags, trends and alarms.",
   "scripts": {
     "dev": "vite --port 5190",
-    "build": "tsc --noEmit && vite build && vite build --config vite.gateway.config.ts --outDir ../../../dist/gateway --logLevel warn",
+    "build": "tsc --noEmit && vite build && vite build --config vite.gateway.config.ts --mode demo --outDir ../../../dist/gateway --logLevel warn",
     "build:single": "VITE_SINGLE=1 vite build && mv dist-single/index.html dist-single/firstscan.html",
     "build:cli": "vite build --ssr src/cli/bin.ts --outDir dist-cli --logLevel warn",
     "prepare": "npm run build:cli && npm run build:gateway",

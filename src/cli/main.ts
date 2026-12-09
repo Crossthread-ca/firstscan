@@ -8,7 +8,8 @@ import { locate } from '../engine/tcxml'
 import { readTests, runTests } from '../engine/tcunit'
 import { formatValue, typeName } from '../engine/types'
 
-export const VERSION = '0.1.0'
+import { VERSION } from '../version'
+export { VERSION }
 
 const HELP = `firstscan ${VERSION}
 Check, run and test TwinCAT-style Structured Text without a PLC.

@@ -2,15 +2,16 @@
 
 Run, check and test TwinCAT-style Structured Text without a PLC.
 
-FirstScan is an open-source engine for IEC 61131-3 Structured Text in the TwinCAT 3 dialect, with three
-ways to use it: a playground in the browser, a single HTML file that works offline, and a command-line
-tool for build servers. No Windows, no TwinCAT installation, no licence.
+FirstScan is an open-source engine for IEC 61131-3 Structured Text in the TwinCAT 3 dialect, and the tools
+built on it: a playground in the browser, a single HTML file that works offline, a command-line tool for
+build servers, and a gateway with live tags, trends and alarms. No Windows, no TwinCAT installation,
+no licence.
 
-**[Try it in your browser](https://crossthread-ca.github.io/firstscan/)** · [Download the single file](https://github.com/Crossthread-ca/firstscan/releases/latest) · [Set it up from source](#set-up)
+**[Try the playground](https://crossthread-ca.github.io/firstscan/)** · **[Try the gateway](https://crossthread-ca.github.io/firstscan/gateway/)** · [Download the single file](https://github.com/Crossthread-ca/firstscan/releases/latest) · [Set it up from source](#set-up)
 
 ![The playground: code on the left, a pedestrian crossing controlled by that code and a scope on the right](docs/screenshot.png)
 
-## Three ways to use it
+## The playground and the command line
 
 **In the browser.** Write code, press Run, watch the scan cycle. Live values sit next to the code the way
 TwinCAT's online view shows them, a watch list lets you change values, a scope draws signals over time,
@@ -48,6 +49,45 @@ line). `test` runs unit tests written for [TcUnit](https://tcunit.org): function
 code 1 when something is wrong and can print JSON (`--json`), so it fits into any build pipeline.
 Time is simulated, so a test that waits ten seconds for a timer finishes in milliseconds.
 
+## Gateway
+
+![The gateway: a pump station with live values, setpoints and controls](docs/gateway.png)
+
+The gateway is the control-room side: one server, opened in a browser, that shows what the controllers
+are doing and lets people act on it.
+
+```console
+$ firstscan gateway
+FirstScan Gateway 0.2.0
+  Web interface   http://127.0.0.1:8088/
+  Data folder     ./firstscan-data
+  Devices         Pump station V-100 (simulated)
+```
+
+What it does today:
+
+- **Devices.** A device is a PLC. This version runs simulated ones: a Structured Text project executed
+  by the FirstScan engine, in real time. `firstscan gateway --project ./MyPlcProject` runs your own code.
+- **Tags.** Every variable of the PLC is a tag with a type, a unit, a quality and a time stamp. Search
+  them, write to them, pin them to the overview.
+- **Trends.** Chosen tags are recorded on change and drawn over the last minutes or hours.
+- **Alarms.** A tag that is TRUE, or above or below a limit, raises an alarm with a priority. Alarms are
+  acknowledged by a named person and kept in a journal.
+- **A process screen** for the built-in demo: a surge drum with duty and standby transfer pumps and a
+  high-high level shutdown, controlled by real PLC code (`samples/battery`). Change the setpoints, trip a
+  pump, and watch the code react.
+- **Accounts and an audit log.** Viewer, operator and administrator roles. Every write, sign-in and
+  change of settings is recorded with who did it.
+
+Safe by default: the gateway listens on this computer only until you start it with `--host 0.0.0.0`,
+nothing can be changed without signing in, and the first administrator password is generated and shown
+once. `firstscan gateway --help` lists the options.
+
+What it does not do yet, said plainly: it does not read real controllers (the Beckhoff ADS protocol is
+the next step), screens cannot be built by hand, history lives in memory with a snapshot on disk rather
+than in a database, and there is no redundancy. It is a preview to try and to build on, not something to
+run a plant with.
+
 ## Set-up
 
 You need [Node.js](https://nodejs.org) 20.19 or newer.
@@ -55,11 +95,12 @@ You need [Node.js](https://nodejs.org) 20.19 or newer.
 ```sh
 git clone https://github.com/Crossthread-ca/firstscan.git
 cd firstscan
-npm install          # also builds the command-line tool
+npm install            # also builds the command-line tool and the gateway
 
-npm run dev          # the playground on http://localhost:5190
-npx firstscan --help # the command line
-npm test             # the test suite
+npm run dev            # the playground on http://localhost:5190
+npx firstscan --help   # the command line
+npx firstscan gateway  # the gateway on http://localhost:8088
+npm test               # the test suite
 ```
 
 `npm run build` writes the playground to `dist/` as plain static files that can be hosted anywhere,
@@ -109,6 +150,7 @@ replacement for testing on the real controller before a machine moves.
 | --- | --- |
 | `src/engine/` | Lexer, parser, type checker and compiler (to JavaScript closures), the runtime, the built-in libraries (written in Structured Text, see `prelude.ts`), the TwinCAT file reader and writer. No browser needed. |
 | `src/cli/` | The `firstscan` command. |
+| `src/gateway/` | The gateway: `core.ts` (devices, tags, history, alarms, roles; runs in Node and in the browser), `server.ts` (sign-in, live updates, storage), `ui/` (the web interface). |
 | `src/scenes/` | The virtual machines: a model with the physics, testable without a browser, and an SVG view. |
 | `src/ui/` | Editor (CodeMirror 6), watch list, scope, import, export, sharing. |
 | `src/examples.ts` | The example projects. Each one that has a machine must solve it in the tests. |
@@ -119,7 +161,9 @@ replacement for testing on the real controller before a machine moves.
 - More of the Beckhoff libraries: Tc2_System, Tc2_Utilities, Tc2_Math
 - Simulated motion: Tc2_MC2 function blocks driving virtual axes
 - `ARRAY[*]` and the array asserts of TcUnit
-- An ADS server, so HMIs, scripts and data loggers can connect to the simulated PLC as if it were real
+- ADS, the Beckhoff protocol, in both directions: the gateway reads real controllers, and the simulated
+  PLC answers HMIs, scripts and data loggers as if it were real
+- Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy
 - An editor extension with error checking as you type
 - More machines, and a way to describe your own
 - An npm package, so `npx firstscan` works without cloning

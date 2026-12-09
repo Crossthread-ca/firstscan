@@ -203,6 +203,10 @@ function toggleMenu(show?: boolean) {
   for (const ex of EXAMPLES.filter(e => e.scene)) el.menu.append(menuItem(ex))
   el.menu.append(h('div', { class: 'menu-sep' }), h('div', { class: 'menu-title' }, 'Code only'))
   for (const ex of EXAMPLES.filter(e => !e.scene)) el.menu.append(menuItem(ex))
+  if (!SANDBOX && import.meta.env.PROD && location.protocol !== 'file:') {
+    el.menu.append(h('div', { class: 'menu-sep' }),
+      h('a', { class: 'menu-item', role: 'menuitem', href: 'gateway/' }, h('b', null, 'FirstScan Gateway'), h('span', null, 'The control-room side: live tags, trends and alarms')))
+  }
   ;(el.menu.querySelector('.current') as HTMLElement | null ?? el.menu.querySelector('button'))?.focus()
 }
 function menuItem(ex: Example) {

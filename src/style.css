@@ -188,6 +188,7 @@ button { cursor: pointer; }
 .menu.right { left: auto; right: 0; }
 .menu-item { display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left; padding: 8px 10px; border: 0; background: transparent; border-radius: 8px; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--panel-2); }
+a.menu-item { text-decoration: none; color: inherit; box-sizing: border-box; }
 .menu-item.current { background: var(--true-bg); }
 .menu-item b { font-weight: 700; font-size: 13.5px; }
 .menu-item span { font-size: 12px; color: var(--ink-2); }

@@ -6,6 +6,7 @@ import { Plc, type Sym } from '../engine/plc'
 import type { SourceFile } from '../engine/compiler'
 import { typeName, type Type } from '../engine/types'
 import type { SceneDef, SceneIo, SceneModel } from '../scenes/scene'
+import { VERSION } from '../version'
 
 export type Quality = 'good' | 'bad'
 export type TagKind = 'bool' | 'int' | 'real' | 'time' | 'string' | 'enum'
@@ -385,7 +386,7 @@ const NEED: Record<string, Role> = {
   write: 'operator', ack: 'operator', ackAll: 'operator', pin: 'operator',
   setAlarm: 'admin', removeAlarm: 'admin', setHistory: 'admin', audit: 'admin', device: 'admin', rename: 'admin',
 }
-export const VERSION = '0.2.0'
+export { VERSION }
 
 /** The single entry point for clients: checks the role, then does the work. Throws an Error with a plain message. */
 export function call(gw: Gateway, who: Who, method: string, a: any, now: number): any {

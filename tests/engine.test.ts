@@ -1384,3 +1384,29 @@ describe('a pointer through the bytes of one variable', () => {
     expect(far.fault?.msg).toMatch(/moved 9 bytes from the start of a variable that has 4 bytes/)
   })
 })
+
+describe('library versions', () => {
+  it('compares the version constant TwinCAT generates for a library', () => {
+    const plc = good(`{attribute 'linkalways'}\nVAR_GLOBAL CONSTANT\n  stLibVersion_Mine : ST_LibVersion := (iMajor := 3, iMinor := 3, iBuild := 8, iRevision := 0, nFlags := 0, sVersion := '3.3.8.0');\nEND_VAR\n`
+      + prog('a, b, c : DINT; s : STRING;', 'a := F_CmpLibVersion(stLibVersion_Mine, 3, 3, 8, 0); b := F_CmpLibVersion(stLibVersion_Mine, 3, 4, 0, 0); c := F_CmpLibVersion(stLibVersion_Mine, 3, 3, 7, 9); s := stLibVersion_Mine.sVersion;'))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.s')]).toEqual([0, -1, 1, '3.3.8.0'])
+  })
+})
+
+describe('a program while it is being set up', () => {
+  it('can be asked for a property by a block inside it', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Part\nVAR nCtx : INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ctx : INT; END_VAR\nnCtx := ctx;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+      + `FUNCTION_BLOCK FB_Logic\nVAR part : FB_Part(MAIN.Context); END_VAR\nEND_FUNCTION_BLOCK\n`
+      + `PROGRAM MAIN\nVAR nBase : INT := 40; logic : FB_Logic; n : INT; END_VAR\nn := logic.part.nCtx;\nPROPERTY Context : INT\nGET\nContext := nBase + 2;\nEND_GET\nEND_PROPERTY\nEND_PROGRAM`)
+    expect(v(plc, 'MAIN.n')).toBe(42)
+  })
+})
+
+describe('FB_init with a reference', () => {
+  it('hands the variable itself to an FB_init input that is a REFERENCE TO', () => {
+    const src = `TYPE ST_Parts : STRUCT nCount : INT; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Seq\nVAR parts : REFERENCE TO ST_Parts; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; refParts : REFERENCE TO ST_Parts; END_VAR\nparts REF= refParts;\nEND_METHOD\nMETHOD Run\nparts.nCount := parts.nCount + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+    const plc = good(src + prog('p : ST_Parts; seq : FB_Seq(p);', 'seq.Run();'), 3)
+    expect(v(plc, 'MAIN.p.nCount')).toBe(3)
+    expect(errors(run(src + prog('seq : FB_Seq(5);', '')))[0]).toMatch(/"refParts" of FB_init is a reference. It needs a variable/)
+  })
+})

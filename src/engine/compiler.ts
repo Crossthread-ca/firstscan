@@ -802,6 +802,8 @@ export class Compiler {
     }
     const o: Obj = { $t: pou }
     const fr: Frame = { self: o, loc: EMPTY }
+    // a program is there while its own variables are set up: a block inside it may ask it for something (MAIN.Context)
+    if (pou.kind === 'program') pou.inst = o
     for (const v of pou.allVars) o[v.key] = v.init ? v.init(fr) : this.defaultOf(v.type)()
     this.depthGuard--
     if (runInit && pou.fbInit) this.runFbInit(pou, o, null, NOFRAME)
@@ -889,8 +891,18 @@ export class Compiler {
       const p = a.name ? params.find(x => x.name === a.name) : params[i]
       if (!p) { this.err({ ...a.loc, file: ctx.file }, a.name ? `FB_init of ${pou.raw} has no input "${a.name}"` : `FB_init of ${pou.raw} takes ${params.length} value(s)`); return }
       if (!a.value) return
-      const g = this.coerce(this.expr(a.value, ctx), p.type, { ...a.loc, file: ctx.file })
       const key = p.key
+      if (p.byRef) {
+        // an FB_init input that is a REFERENCE TO: the variable itself is handed over
+        const v = this.expr(a.value, ctx)
+        if (v.t.k === 'error') return
+        if (!v.ref) { this.err({ ...a.loc, file: ctx.file }, `"${p.raw}" of FB_init is a reference. It needs a variable, not a value or an expression`); return }
+        if (!this.bindable(v.t, p.type)) this.err({ ...a.loc, file: ctx.file }, `"${p.raw}" of FB_init needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
+        const ref = v.ref
+        sets.push((fr, l) => { l[key] = ref(fr) })
+        return
+      }
+      const g = this.coerce(this.expr(a.value, ctx), p.type, { ...a.loc, file: ctx.file })
       const clone = this.clonerIfAggregate(p.type)
       sets.push(clone ? (fr, l) => { l[key] = clone(g(fr)) } : (fr, l) => { l[key] = g(fr) })
     })

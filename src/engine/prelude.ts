@@ -304,6 +304,35 @@ VAR_GLOBAL
     _TaskInfo : ARRAY[1..1] OF PlcTaskSystemInfo;
 END_VAR
 
+// The version a library carries, in the constant TwinCAT generates for it: stLibVersion_<library>.
+TYPE ST_LibVersion :
+STRUCT
+    iMajor : UINT;
+    iMinor : UINT;
+    iBuild : UINT;
+    iRevision : UINT;
+    nFlags : DWORD;
+    sVersion : STRING(23);
+END_STRUCT
+END_TYPE
+
+// -1: the library is older than asked for, 0: exactly that version, 1: newer
+FUNCTION F_CmpLibVersion : DINT
+VAR_INPUT
+    stVersion : ST_LibVersion;
+    iMajor : UINT;
+    iMinor : UINT;
+    iBuild : UINT;
+    iRevision : UINT;
+END_VAR
+IF stVersion.iMajor <> iMajor THEN F_CmpLibVersion := SEL(stVersion.iMajor > iMajor, -1, 1);
+ELSIF stVersion.iMinor <> iMinor THEN F_CmpLibVersion := SEL(stVersion.iMinor > iMinor, -1, 1);
+ELSIF stVersion.iBuild <> iBuild THEN F_CmpLibVersion := SEL(stVersion.iBuild > iBuild, -1, 1);
+ELSIF stVersion.iRevision <> iRevision THEN F_CmpLibVersion := SEL(stVersion.iRevision > iRevision, -1, 1);
+ELSE F_CmpLibVersion := 0;
+END_IF
+END_FUNCTION
+
 // __SYSTEM: what the compiler itself brings along
 {attribute 'qualified_only'}
 TYPE TYPE_CLASS : (TYPE_BOOL := 0, TYPE_BIT, TYPE_BYTE, TYPE_WORD, TYPE_DWORD, TYPE_LWORD, TYPE_SINT, TYPE_INT, TYPE_DINT, TYPE_LINT,

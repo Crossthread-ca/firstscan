@@ -22,7 +22,11 @@ export interface ArrayType {
   /** ARRAY[*]: the bounds are those of the array that is handed in. */
   open?: boolean
 }
-export interface Field { name: string; raw: string; type: Type; decl: VarDecl; init?: (fr: Frame) => any }
+export interface Field {
+  name: string; raw: string; type: Type; decl: VarDecl; init?: (fr: Frame) => any
+  /** The structure that declares it (a structure that EXTENDS another has the members of both). */
+  owner?: StructType
+}
 export interface StructType {
   k: 'struct'; name: string; raw: string; fields: Field[]; byName: Map<string, Field>; union: boolean
   decl: TypeDecl; file: number; done: boolean

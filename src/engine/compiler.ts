@@ -100,6 +100,8 @@ export interface Ctx {
   file: number
   /** Compiling a start value: no instance exists yet for inline probes. */
   noProbe?: boolean
+  /** The structure whose instance is fr.self, while the start values of its members are worked out. */
+  struct?: StructType
   /** Local CONSTANT declarations that may be used in array bounds of the same POU. */
   consts?: Map<string, VarDecl>
 }
@@ -494,7 +496,7 @@ export class Compiler {
     for (const fd of d.def.fields) {
       const floc = { ...fd.loc, file: td.file }
       if (s.byName.has(fd.name)) { this.err(floc, `"${fd.raw}" is declared twice in ${d.raw}`); continue }
-      const f: Field = { name: fd.name, raw: fd.raw, type: this.resolveType(fd.type, td.file), decl: fd }
+      const f: Field = { name: fd.name, raw: fd.raw, type: this.resolveType(fd.type, td.file), decl: fd, owner: s }
       s.fields.push(f)
       s.byName.set(f.name, f)
     }
@@ -786,12 +788,20 @@ export class Compiler {
           if (!inits) {
             if (self.building.has(t)) { self.err({ ...t.decl.loc, file: t.file }, `${t.raw} contains itself. Use POINTER TO ${t.raw} or REFERENCE TO ${t.raw} for the inner member`); return { $t: t } }
             self.building.add(t)
-            const ctx: Ctx = { pou: null, call: null, file: t.file, noProbe: true }
-            inits = t.fields.map(f => f.decl.init ? self.initOf(f.decl.init, f.type, ctx) : self.defaultOf(f.type))
+            // a member's start value may name the members before it and the structure itself (THIS^):
+            // fbPart : FB_Part(THIS^);
+            inits = t.fields.map(f => {
+              const owner = f.owner ?? t
+              const ctx: Ctx = { pou: null, call: null, file: owner.file, noProbe: true, struct: owner }
+              const byRef = f.type.k === 'ref'
+              const v: VarInfo = { name: f.name, raw: f.raw, type: f.type.k === 'ref' ? f.type.to : f.type, section: 'var', decl: f.decl, constant: false, byRef, key: f.name, file: owner.file, hidden: false }
+              return self.varInit(v, ctx)
+            })
             self.building.delete(t)
           }
           const o: Obj = { $t: t }
-          for (let i = 0; i < t.fields.length; i++) o[t.fields[i].name] = inits[i](NOFRAME)
+          const fr: Frame = { self: o, loc: EMPTY }
+          for (let i = 0; i < t.fields.length; i++) o[t.fields[i].name] = inits[i](fr)
           return o
         }
       }
@@ -1148,7 +1158,8 @@ export class Compiler {
           const src = this.files[ctx.file]?.text.slice(s.e.loc.pos, s.e.loc.end) ?? 'name'
           if (s.e.k !== 'call' && r.name !== 'property') {
             // a property read on its own line is allowed, a plain variable is not
-            this.err(loc, r.callable ? `To call this function block add brackets: ${src}();` : `"${src}" on its own does nothing`)
+            if (r.callable) { this.err(loc, `To call this function block add brackets: ${src}();`); return null }
+            this.warn(loc, `"${src}" on its own does nothing`)
             return null
           }
           g = r.get
@@ -1313,7 +1324,8 @@ export class Compiler {
       if (v.cv === 0) { const set0 = target.slot.set; return fr => { R.at = loc; set0(fr, null); return 0 } }
       if (!v.ref) { this.err({ ...s.value.loc, file: ctx.file }, 'The right side of REF= must be a variable'); return null }
       if (!this.bindable(v.t, target.t)) this.err(loc, `${src} refers to ${typeName(target.t)}, but the right side is ${typeName(v.t)}`)
-      const set = target.slot.set, ref = v.ref
+      // the right side is a reference itself: what it is bound to is handed on, also when that is nothing
+      const set = target.slot.set, ref = v.slot ? v.slot.get : v.ref
       return fr => { R.at = loc; set(fr, ref(fr)); return 0 }
     }
     if (!target.set) {
@@ -1386,6 +1398,12 @@ export class Compiler {
           if (v.cv !== undefined && v.cv < 0 && !to.signed && v.cv >= -hi - 1) {
             const stored = wrap(v.cv)
             if (!silent) this.warn(loc, `${v.cv} is stored in ${to.name}, which has no negative numbers: it becomes ${stored}`)
+            return () => stored
+          }
+          if (v.cv !== undefined && to.signed && to.bits < 64 && v.cv > hi && v.cv <= hi * 2 + 1) {
+            // 37000 in an INT: TwinCAT takes it as the UINT it fits in and warns about the sign
+            const stored = wrap(v.cv)
+            if (!silent) this.warn(loc, `${v.cv} is stored in ${to.name}, which goes up to ${hi}: it becomes ${stored}`)
             return () => stored
           }
           if (v.cv !== undefined && (v.cv < lo || v.cv > hi)) this.err(loc, `${v.cv} does not fit in ${to.name}, which holds ${lo} to ${to.bits === 64 ? (to.signed ? '9223372036854775807' : '18446744073709551615') : hi}`)
@@ -1585,6 +1603,7 @@ export class Compiler {
         return r
       }
       case 'this': {
+        if (!ctx.pou && ctx.struct) { const st = ctx.struct; return { r: 'val', t: { k: 'pointer', to: st }, get: fr => new Ref({ s: fr.self }, 's', st), exact: true } }
         if (!ctx.pou) { this.err(loc, 'THIS only exists inside a function block'); return this.bad() }
         return { r: 'val', t: { k: 'pointer', to: ctx.pou.type }, get: fr => new Ref({ s: fr.self }, 's', ctx.pou!.type), exact: true }
       }
@@ -1594,6 +1613,7 @@ export class Compiler {
       }
       case 'deref': {
         if (e.obj.k === 'this') {
+          if (!ctx.pou && ctx.struct) { const st = ctx.struct; return { r: 'val', t: st, get: fr => fr.self, exact: true, ref: fr => new Ref({ s: fr.self }, 's', st) } }
           if (!ctx.pou) { this.err(loc, 'THIS^ only exists inside a function block'); return this.bad() }
           return { r: 'val', t: ctx.pou.type, get: fr => fr.self, exact: true, ref: fr => new Ref({ s: fr.self }, 's', ctx.pou!.type) }
         }
@@ -1697,6 +1717,11 @@ export class Compiler {
       const m = pou.methods.get(name)
       if (m) return { r: 'method', name, raw: m.raw, sig: m, self: fr => fr.self, virt: true }
     }
+    // while the start values of a structure's members are worked out: the members themselves
+    if (ctx.struct && ns === undefined) {
+      const f = ctx.struct.byName.get(name)
+      if (f) return this.fieldVal(f, fr => fr.self)
+    }
     // 3. global variables: the nearest list that has one of this name (see rank)
     let at: { g: Gvl; v: VarInfo } | null = null
     let best = 9
@@ -1754,6 +1779,34 @@ export class Compiler {
     for (const en of this.enums) if (en.members.has(name)) { this.err(loc, `"${raw}" is a value of ${en.raw}, which is marked qualified_only. Write ${en.raw}.${raw}`); return this.bad() }
     this.err(loc, `Unknown name "${raw}".${libraryHint(name) || this.suggest(name, ctx)}`)
     return this.bad()
+  }
+
+  /** A member of a structure, given how to get at the structure. */
+  private fieldVal(f: Field, g: Getter, ro?: string): Val {
+    const key = f.name
+    if (f.type.k === 'ref') {
+      // a REFERENCE TO member: what is read and written is the variable it was bound to with REF=
+      const to = f.type.to, self = this, what = f.raw
+      const need = (fr: Frame): Ref => { const r = g(fr)[key]; if (!(r instanceof Ref)) self.fault(`The reference ${what} is not bound to a variable yet. Bind it with REF=`); return r }
+      const copy = this.isAggregate(to) ? this.copier(to) : null
+      return {
+        r: 'val', t: to, exact: true, name: what,
+        get: fr => need(fr).v,
+        set: copy ? (fr, x) => copy(need(fr).v, x) : (fr, x) => { need(fr).v = x },
+        ref: need,
+        slot: { get: fr => { const r = g(fr)[key]; return r instanceof Ref ? r : null }, set: (fr, r) => { g(fr)[key] = r } },
+        callable: to.k === 'fb',
+      }
+    }
+    const agg = this.isAggregate(f.type) ? this.copier(f.type) : null
+    return {
+      r: 'val', t: f.type, exact: true,
+      get: fr => g(fr)[key],
+      set: ro ? undefined : agg ? (fr, x) => agg(g(fr)[key], x) : (fr, x) => { g(fr)[key] = x },
+      ro,
+      ref: fr => new Ref(g(fr), key, f.type),
+      callable: f.type.k === 'fb',
+    }
   }
 
   /** FB_Motor.MAX_SPEED: a CONSTANT of a function block, read through the name of the block. */
@@ -1897,16 +1950,7 @@ export class Compiler {
             this.err(nloc, `${t.raw} has no member "${raw}".${near && near[1] <= 2 ? ` Did you mean ${near[0]}?` : ''}`)
             return this.bad()
           }
-          const key = f.name
-          const agg = this.isAggregate(f.type) ? this.copier(f.type) : null
-          return {
-            r: 'val', t: f.type, exact: true,
-            get: fr => g(fr)[key],
-            set: o.ro ? undefined : agg ? (fr, x) => agg(g(fr)[key], x) : (fr, x) => { g(fr)[key] = x },
-            ro: o.ro,
-            ref: fr => new Ref(g(fr), key, f.type),
-            callable: f.type.k === 'fb',
-          }
+          return this.fieldVal(f, g, o.ro)
         }
         if (t.k === 'fb') {
           const pou = t.pou
@@ -2470,7 +2514,7 @@ export class Compiler {
       }
       if (seen.has(p.name)) {
         if (a.out && !a.value) continue          // "nErrId => " a second time, with nothing after it, is ignored as in TwinCAT
-        this.err(aloc, `"${p.raw}" is given twice in this call`)
+        this.warn(aloc, `"${p.raw}" is given twice in this call. The last one counts`)
       }
       seen.add(p.name)
       const key = p.key
@@ -2500,7 +2544,10 @@ export class Compiler {
           continue
         }
         if (!v.ref) { this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT or reference. It needs a variable, not a value or an expression`); continue }
-        if (!v.set && v.ro && p.section === 'var_in_out' && !p.constant && !/ is an output of /.test(v.ro)) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
+        if (!v.set && v.ro && p.section === 'var_in_out' && !p.constant && !/ is an output of /.test(v.ro)) {
+          if (/ is a local variable of /.test(v.ro)) this.warn({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so what is called can change ${v.ro.replace(/\. From outside.*$/, '')}`)
+          else this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
+        }
         if (!this.bindable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
         const ref = v.ref
         before.push((fr, dst) => { dst[key] = ref(fr) })

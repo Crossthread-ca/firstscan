@@ -255,7 +255,11 @@ describe('compile errors read like help', () => {
     expect(firstError(prog('n : INT;', 'IF n THEN n := 1; END_IF'))).toMatch(/IF needs a BOOL condition/)
   })
   it('literal out of range', () => {
-    expect(firstError(prog('n : SINT;', 'n := 200;'))).toMatch(/200 does not fit in SINT/)
+    expect(firstError(prog('n : SINT;', 'n := 300;'))).toMatch(/300 does not fit in SINT/)
+    // one that fits the unsigned type of the same size is a warning, as in TwinCAT, and wraps
+    const plc = run(prog('n : SINT; step : INT;', 'n := 200; step := 37000;'))
+    expect(errors(plc)).toEqual([])
+    expect(warnings(plc)).toEqual(['200 is stored in SINT, which goes up to 127: it becomes -56', '37000 is stored in INT, which goes up to 32767: it becomes -28536'])
   })
   it('number to TIME', () => {
     expect(firstError(prog('t : TIME;', 't := 100;'))).toMatch(/T#100ms/)
@@ -1021,7 +1025,7 @@ describe('what the samples of Beckhoff do', () => {
   it('accepts an output named twice when the second has nothing after =>, and empty brackets after a block', () => {
     const plc = good(prog('t : TON(); q : BOOL; et : TIME;', 't(IN := TRUE, PT := T#1S, Q => q, ET => et, ET => );'), 3)
     expect(v(plc, 'MAIN.et')).toBe(20)
-    expect(errors(run(prog('t : TON; q, r : BOOL;', 't(IN := TRUE, Q => q, Q => r);')))[0]).toBe('"Q" is given twice in this call')
+    expect(warnings(run(prog('t : TON; q, r : BOOL;', 't(IN := TRUE, Q => q, Q => r);')))[0]).toBe('"Q" is given twice in this call. The last one counts')
   })
 
   it('hands an output of one block to the VAR_IN_OUT of another', () => {

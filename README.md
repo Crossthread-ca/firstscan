@@ -76,7 +76,10 @@ What it does today:
   acknowledged by a named person and kept in a journal.
 - **A process screen** for the built-in demo: a surge drum with duty and standby transfer pumps and a
   high-high level shutdown, controlled by real PLC code (`samples/battery`). Change the setpoints, trip a
-  pump, and watch the code react.
+  pump, and watch the code react. It comes as a diagram and as a 3D view you can turn and zoom, with the
+  liquid level, the flow in the pipes and the state of each pump shown live.
+
+![The pump station in 3D: the drum with its level, the pumps, flow in the pipes](docs/gateway-3d.png)
 - **Accounts and an audit log.** Viewer, operator and administrator roles. Every write, sign-in and
   change of settings is recorded with who did it.
 
@@ -203,6 +206,12 @@ replacement for testing on the real controller before a machine moves.
 - An npm package, so `npx firstscan` works without cloning
 
 Ideas and bug reports are welcome as issues. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Pictures and models
+
+The picture behind the gateway's sign-in page is an illustration generated with an image model
+(`tools/make_art.py`), not a photograph of a real installation. The 3D view is built from simple shapes;
+a `pump.glb` placed in `src/gateway/ui/assets/models/` replaces the built-in pump.
 
 ## Licence
 

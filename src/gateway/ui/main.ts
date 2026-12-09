@@ -9,6 +9,7 @@ import { clear, h, icon } from '../../ui/dom'
 import type { AlarmDef, AlarmEvent, AlarmState, AuditEvent, DeviceInfo, Role, TagInfo, Update } from '../core'
 import { DEMO_DEVICE } from '../demo'
 import { connect, type Api, type Me } from './api'
+import stationPicture from './assets/station-dusk.jpg'
 import { Trend, fmtNum, palette, sparkline, type TrendSeries } from './trend'
 
 type TagX = TagInfo & { history: boolean }
@@ -159,6 +160,36 @@ function processPage(): Page {
   let view: { render(): void; destroy(): void } | null = null
   let raf = 0
   let side: HTMLElement
+  let stage: HTMLElement, switcher: HTMLElement
+  let in3d = (() => { try { return localStorage.getItem('firstscan.process3d') === '1' } catch { return false } })()
+  let token = 0
+  const trip = (i: 0 | 1) => write(`${DEMO_DEVICE}/Sim.TripPump${i ? 'B' : 'A'}`, !st.pumps[i].tripped)
+  /** Shows the station as a diagram or in 3D. The 3D code is fetched only when asked for. */
+  const show = async () => {
+    const mine = ++token
+    view?.destroy()
+    view = null
+    clear(switcher)
+    for (const [label, on] of [['Diagram', false], ['3D', true]] as [string, boolean][]) {
+      switcher.append(h('button', { class: 'btn small gw-toggle' + (in3d === on ? ' on' : ''), 'aria-pressed': String(in3d === on), onclick: () => { in3d = on; try { localStorage.setItem('firstscan.process3d', on ? '1' : '0') } catch { /* fine */ } show() } }, label))
+    }
+    if (in3d) {
+      try {
+        const { mountPlant3d } = await import('./plant3d')
+        // models are optional: whatever .glb files sit in assets/models are picked up at build time
+        const found = import.meta.glob('./assets/models/*.glb', { eager: true, query: '?url', import: 'default' }) as Record<string, string>
+        const model = (name: string) => Object.entries(found).find(([k]) => k.endsWith(`/${name}.glb`))?.[1]
+        const v = await mountPlant3d(stage, st, { onTrip: can('operator') ? trip : undefined, models: { pump: model('pump') } })
+        if (mine !== token) { v.destroy(); return }
+        view = v
+      } catch (e) {
+        if (mine !== token) return
+        toast(`The 3D view could not start (${(e as Error).message}). Showing the diagram.`, true)
+        in3d = false
+        show()
+      }
+    } else view = drawBattery(stage, st, can('operator') ? trip : undefined)
+  }
   const num = (n: string) => Number(g(n) ?? 0)
   const sync = () => {
     st.level = num('GVL_HMI.fLevel'); st.inflow = num('GVL_HMI.fInflow'); st.outflow = num('GVL_HMI.fOutflow'); st.pressure = num('GVL_HMI.fPressure')
@@ -205,18 +236,19 @@ function processPage(): Page {
     title: 'Process',
     build(host) {
       if (![...byPath.keys()].some(p => p.startsWith(DEMO_DEVICE + '/'))) { host.append(empty('This screen belongs to the demo pump station, which is not running on this gateway. Screens you can build yourself are on the roadmap.')); return }
-      const stage = h('div', { class: 'gw-card gw-stage' })
+      stage = h('div', { class: 'gw-stage' })
+      switcher = h('div', { class: 'gw-seg gw-view-switch' })
       side = h('div', { class: 'gw-side-col' })
-      host.append(h('div', { class: 'gw-process' }, stage, side))
+      host.append(h('div', { class: 'gw-process' }, h('div', { class: 'gw-card gw-stage-card' }, h('div', { class: 'gw-stage-head' }, h('span', { class: 'gw-dim' }, op ? 'Click a pump to trip it or to reset it.' : 'Pump station V-100'), switcher), stage), side))
       sync()
-      view = drawBattery(stage, st, op ? i => write(`${DEMO_DEVICE}/Sim.TripPump${i ? 'B' : 'A'}`, !st.pumps[i].tripped) : undefined)
-      const loop = () => { sync(); view!.render(); raf = requestAnimationFrame(loop) }
+      const loop = () => { sync(); view?.render(); raf = requestAnimationFrame(loop) }
       loop()
+      show()
       paintSide()
     },
-    every() { if (view) paintSide() },
-    onValues(changed) { if (view && changed.some(c => /bAuto|bManual|Sim\.Trip|bShutdown|eDuty/.test(c))) paintSide() },
-    leave() { cancelAnimationFrame(raf); view?.destroy() },
+    every() { if (side) paintSide() },
+    onValues(changed) { if (side && changed.some(c => /bAuto|bManual|Sim\.Trip|bShutdown|eDuty/.test(c))) paintSide() },
+    leave() { token++; cancelAnimationFrame(raf); view?.destroy() },
   }
 }
 
@@ -510,7 +542,7 @@ function loginScreen(overlay = false) {
     h('label', { class: 'block', for: 'login-name' }, 'Name'), name, h('label', { class: 'block', for: 'login-pass' }, 'Password'), pass, err,
     h('div', { class: 'row end' }, overlay ? h('button', { class: 'btn', type: 'button', onclick: () => wrap.remove() }, 'Cancel') : null, h('button', { class: 'btn primary', type: 'submit' }, 'Sign in')),
     h('p', { class: 'gw-dim', style: { fontSize: '12px' } }, 'The first administrator password was printed in the terminal when the gateway started for the first time.'))
-  const wrap = h('div', { class: overlay ? 'overlay' : 'gw-login-page' }, card)
+  const wrap = h('div', { class: overlay ? 'overlay' : 'gw-login-page', style: overlay ? null : { backgroundImage: `url(${stationPicture})` } }, card)
   ;(overlay ? document.body : root).append(wrap)
   name.focus()
 }

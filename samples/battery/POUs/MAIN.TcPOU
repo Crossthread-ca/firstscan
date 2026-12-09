@@ -1,0 +1,93 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-00000000000a}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    fbPumpA      : FB_Pump;
+    fbPumpB      : FB_Pump;
+    bDutyDemand  : BOOL;      // level control wants the duty pump
+    bLagDemand   : BOOL;      // level control wants the standby pump as well
+    fbPumpedDown : F_TRIG;
+    bCmdA        : BOOL;
+    bCmdB        : BOOL;
+    fDt          : LREAL;     // seconds per cycle
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fDt := UDINT_TO_LREAL(_TaskInfo[1].CycleTime) * 1.0E-7;
+
+// 1. Scale the analog inputs to engineering units.
+fLevel    := F_Scale(nLevelRaw, 0.0, 100.0);
+fInflow   := F_Scale(nInflowRaw, 0.0, 200.0);
+fOutflow  := F_Scale(nOutflowRaw, 0.0, 400.0);
+fPressure := F_Scale(nPressureRaw, 0.0, 16.0);
+
+// 2. Level control with hysteresis: start high, stop low.
+IF fLevel >= fStartLevel THEN
+    bDutyDemand := TRUE;
+ELSIF fLevel <= fStopLevel THEN
+    bDutyDemand := FALSE;
+END_IF
+IF fLevel >= fHighLevel THEN
+    bLagDemand := TRUE;
+ELSIF fLevel <= fStopLevel THEN
+    bLagDemand := FALSE;
+END_IF
+
+// 3. High-high level closes the inlet. It stays closed until the level is
+//    back below the high limit and the operator has reset it.
+IF bLevelSwitchHH OR fLevel >= 95.0 THEN
+    bShutdown := TRUE;
+END_IF
+IF bReset AND fLevel < fHighLevel AND NOT bLevelSwitchHH THEN
+    bShutdown := FALSE;
+END_IF
+bInletValveOpen := NOT bShutdown;
+
+// 4. Duty and standby swap after every pump-down, so both pumps wear evenly.
+//    A faulted duty pump hands over at once.
+fbPumpedDown(CLK := bDutyDemand);
+IF fbPumpedDown.Q THEN
+    IF eDuty = E_Duty.PumpA THEN
+        eDuty := E_Duty.PumpB;
+    ELSE
+        eDuty := E_Duty.PumpA;
+    END_IF
+END_IF
+IF eDuty = E_Duty.PumpA AND fbPumpA.bFault AND NOT fbPumpB.bFault THEN
+    eDuty := E_Duty.PumpB;
+ELSIF eDuty = E_Duty.PumpB AND fbPumpB.bFault AND NOT fbPumpA.bFault THEN
+    eDuty := E_Duty.PumpA;
+END_IF
+
+// 5. Start commands.
+IF bAuto THEN
+    bCmdA := (bDutyDemand AND eDuty = E_Duty.PumpA) OR (bLagDemand AND eDuty = E_Duty.PumpB);
+    bCmdB := (bDutyDemand AND eDuty = E_Duty.PumpB) OR (bLagDemand AND eDuty = E_Duty.PumpA);
+ELSE
+    bCmdA := bManualA;
+    bCmdB := bManualB;
+END_IF
+IF fLevel < 5.0 THEN        // never run a pump dry
+    bCmdA := FALSE;
+    bCmdB := FALSE;
+END_IF
+
+fbPumpA(bStartCmd := bCmdA, bRunning := bPumpARunning, bTripped := bPumpATripped, bReset := bReset, fDt := fDt);
+fbPumpB(bStartCmd := bCmdB, bRunning := bPumpBRunning, bTripped := bPumpBTripped, bReset := bReset, fDt := fDt);
+bPumpAStart := fbPumpA.bStart;
+bPumpBStart := fbPumpB.bStart;
+
+// 6. Totals and alarms.
+fTotalOut := fTotalOut + fOutflow * fDt / 3600.0;
+
+bAlmLevelHigh     := fLevel >= fHighLevel;
+bAlmLevelHighHigh := bShutdown;
+bAlmLevelLow      := fLevel < 10.0;
+bAlmPumpAFault    := fbPumpA.bFault;
+bAlmPumpBFault    := fbPumpB.bFault;
+
+bReset := FALSE;            // the reset button is a one-shot]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

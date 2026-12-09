@@ -8,7 +8,8 @@ import { locate } from '../engine/tcxml'
 import { readTests, runTests } from '../engine/tcunit'
 import { formatValue, typeName } from '../engine/types'
 
-export const VERSION = '0.1.0'
+import { VERSION } from '../version'
+export { VERSION }
 
 const HELP = `firstscan ${VERSION}
 Check, run and test TwinCAT-style Structured Text without a PLC.
@@ -17,6 +18,8 @@ Usage
   firstscan check <path>             Report errors and warnings. Exit code 1 if there are errors.
   firstscan run   <path> [options]   Run the project and print what it did.
   firstscan test  <path> [options]   Run TcUnit-style test suites. Exit code 1 if a test fails.
+  firstscan gateway [options]        Start the gateway: live tags, trends and alarms in the browser.
+                                     See firstscan gateway --help.
 
 <path> is a TwinCAT PLC project folder (with a .plcproj), a folder of
 .TcPOU / .TcGVL / .TcDUT / .TcIO or .st files, or a single file.

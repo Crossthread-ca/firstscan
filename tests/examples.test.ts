@@ -10,6 +10,7 @@ import type { MotorModel } from '../src/scenes/motor'
 import type { CrossingModel } from '../src/scenes/crossing'
 import type { SorterModel } from '../src/scenes/sorter'
 import type { TankModel } from '../src/scenes/tank'
+import type { BatteryModel } from '../src/scenes/battery'
 
 function build(id: string) {
   const ex = exampleById(id)!
@@ -18,8 +19,10 @@ function build(id: string) {
 }
 
 /** Run the PLC against a model for some seconds; `operate` plays the person at the machine. */
+let plc0: Plc | null = null
 function simulate<M extends SceneModel>(id: string, seconds: number, operate?: (m: M, t: number) => void) {
   const { ex, plc } = build(id)
+  plc0 = plc
   expect(plc.diags).toEqual([])
   const model = ex.scene!.model() as M
   model.reset()
@@ -102,6 +105,32 @@ describe('examples', () => {
     expect(model.dryHeat).toBe(false)
     expect(plc.lookup('MAIN.nBatches')!.get()).toBe(1)
     expect(model.goals().map(g => g.done)).toEqual([true, true, true, true])
+  })
+
+  it('the pump station cycles the drum, alternates the pumps and survives a trip', () => {
+    let tripped = false
+    const { model, plc } = simulate<BatteryModel>('battery', 420, (m, t) => {
+      // once both pumps have had a turn, trip whichever pump is running
+      if (!tripped && t > 200 && (m.pumps[0].running || m.pumps[1].running)) { m.pumps[m.pumps[0].running ? 0 : 1].tripped = true; tripped = true }
+    })
+    expect(model.spilled).toBe(false)
+    expect(model.goals().map(g => g.done)).toEqual([true, true, true, true])
+    expect(plc.lookup('GVL_HMI.bAlmPumpAFault')!.get() || plc.lookup('GVL_HMI.bAlmPumpBFault')!.get()).toBe(true)
+    expect(plc.lookup('GVL_HMI.bShutdown')!.get()).toBe(false)
+    expect(plc.lookup('GVL_HMI.fTotalOut')!.get()).toBeGreaterThan(3)
+    expect(plc.lookup('MAIN.fbPumpA.nStarts')!.get() + plc.lookup('MAIN.fbPumpB.nStarts')!.get()).toBeGreaterThanOrEqual(3)
+  })
+
+  it('the pump station shuts the inlet at high-high level and reopens after a reset', () => {
+    const { model, plc } = simulate<BatteryModel>('battery', 200, (m, t) => {
+      if (t > 5 && t < 120) { m.pumps[0].tripped = true; m.pumps[1].tripped = true }   // nothing can pump
+      if (t >= 120) { m.pumps[0].tripped = false; m.pumps[1].tripped = false }
+      // first reset: the pump faults clear and the drum is pumped down; second reset: the inlet reopens
+      if ((t > 125 && t < 125.05) || (t > 170 && t < 170.05)) plc0!.lookup('GVL_HMI.bReset')!.set!(true)
+    })
+    expect(model.spilled).toBe(false)
+    expect(plc.lookup('GVL_HMI.bShutdown')!.get()).toBe(false)
+    expect(model.valve).toBeGreaterThan(0.9)
   })
 
   it('the pump station switches pumps through the interface', () => {

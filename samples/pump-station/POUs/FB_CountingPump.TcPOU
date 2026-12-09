@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
-  <POU Name="FB_CountingPump" Id="{f1257ca4-0000-4000-8000-000000000016}" SpecialFunc="None">
+  <POU Name="FB_CountingPump" Id="{f1257ca4-0000-4000-8000-00000000001c}" SpecialFunc="None">
     <Declaration><![CDATA[// A pump that also counts how often it was started.
 FUNCTION_BLOCK FB_CountingPump EXTENDS FB_Pump
 VAR_OUTPUT
@@ -10,7 +10,7 @@ END_VAR
     <Implementation>
       <ST><![CDATA[SUPER^();]]></ST>
     </Implementation>
-    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-000000000017}">
+    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000001d}">
       <Declaration><![CDATA[METHOD Switch
 VAR_INPUT
     bOn : BOOL;

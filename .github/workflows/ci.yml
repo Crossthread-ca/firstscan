@@ -21,3 +21,4 @@ jobs:
           node bin/firstscan.mjs --version
           node bin/firstscan.mjs test samples/unit-tests
           node bin/firstscan.mjs check samples/tank
+          node bin/firstscan.mjs gateway --help

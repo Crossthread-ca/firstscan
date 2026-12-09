@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="E_Duty" Id="{f1257ca4-0000-4000-8000-00000000000b}">
+    <Declaration><![CDATA[TYPE E_Duty : (PumpA, PumpB); END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

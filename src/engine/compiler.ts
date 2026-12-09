@@ -408,6 +408,7 @@ export class Compiler {
       }
       case 'array': {
         const elem = this.resolveType(ref.elem, file, consts)
+        if (ref.open) return elem.k === 'error' ? T.ERROR : { k: 'array', dims: Array.from({ length: ref.open }, () => ({ lo: 0, hi: -1 })), elem, size: 0, open: true }
         const dims: { lo: number; hi: number }[] = []
         let size = 1
         for (const d of ref.dims) {
@@ -588,6 +589,10 @@ export class Compiler {
     let type = this.resolveType(vd.type, file, consts)
     let byRef = vd.section === 'var_in_out'
     if (type.k === 'ref') { type = type.to; byRef = true }
+    if (type.k === 'array' && type.open && vd.section !== 'var_in_out') {
+      this.err({ ...vd.loc, file }, `${vd.raw} is an ARRAY[*], which has no size of its own. Only a VAR_IN_OUT can be one: the array that is handed in decides the size`)
+      type = T.ERROR
+    }
     return {
       name: vd.name, raw: vd.raw, type, section: vd.section, decl: vd, constant: vd.constant, byRef, key, file,
       hidden: vd.attrs.some(a => /'hide'/i.test(a)),
@@ -1329,6 +1334,8 @@ export class Compiler {
   /** May a reference to `to` (a REFERENCE TO or a VAR_IN_OUT) be bound to a variable of type `from`? A structure that extends it may. */
   private bindable(from: Type, to: Type): boolean {
     if (this.assignable(from, to)) return true
+    // ARRAY[*] takes any array of the same elements with as many dimensions
+    if (to.k === 'array' && to.open) return from.k === 'array' && from.dims.length === to.dims.length && sameType(from.elem, to.elem)
     if (from.k === 'struct' && to.k === 'struct') for (let s = from.base, n = 0; s && n < 64; s = s.base, n++) if (s === to) return true
     return false
   }
@@ -2009,18 +2016,32 @@ export class Compiler {
     }
     if (o.t.k !== 'array') { this.err(loc, `${src} is ${typeName(o.t)}, not an ARRAY, so it cannot be indexed with [ ]`); return this.bad() }
     const at = o.t as ArrayType
+    if (at.open && !o.slot) { this.err(loc, `${src} is an ARRAY[*], which can only be used where it was handed in`); return this.bad() }
     if (e.idx.length !== at.dims.length) {
       this.err(loc, `${src} has ${at.dims.length} dimension${at.dims.length > 1 ? 's' : ''}, but ${e.idx.length} ind${e.idx.length > 1 ? 'ices were' : 'ex was'} given`)
       return this.bad()
     }
     const idx = e.idx.map(i => this.intExpr(i, ctx, 'An array index'))
-    e.idx.forEach((ie, d) => {
+    if (!at.open) e.idx.forEach((ie, d) => {
       const iv = this.expr(ie, { ...ctx, noProbe: true })
       if (iv.cv !== undefined && (iv.cv < at.dims[d].lo || iv.cv > at.dims[d].hi)) this.err({ ...ie.loc, file: ctx.file }, `Index ${iv.cv} is outside ${src}, which goes from ${at.dims[d].lo} to ${at.dims[d].hi}`)
     })
     const g = o.get, self = this
     let off: (fr: Frame) => number
-    if (at.dims.length === 1) {
+    if (at.open) {
+      // the bounds are those of the array that was handed in
+      const slot = o.slot!
+      off = fr => {
+        const dims = self.openDims(slot.get(fr), src)
+        let k = 0
+        for (let d = 0; d < dims.length; d++) {
+          const i = idx[d](fr)
+          if (i < dims[d].lo || i > dims[d].hi) self.fault(`Index ${i} is outside ${dims.length > 1 ? `dimension ${d + 1} of ` : ''}${src}: the array that was handed in goes from ${dims[d].lo} to ${dims[d].hi}`)
+          k = k * (dims[d].hi - dims[d].lo + 1) + (i - dims[d].lo)
+        }
+        return k
+      }
+    } else if (at.dims.length === 1) {
       const { lo, hi } = at.dims[0], i0 = idx[0]
       off = fr => {
         const i = i0(fr)
@@ -2049,6 +2070,13 @@ export class Compiler {
       ref: fr => new Ref(g(fr), off(fr), el),
       callable: el.k === 'fb',
     }
+  }
+
+  /** The bounds of the array behind an ARRAY[*] parameter. */
+  openDims(r: Ref | null | undefined, what: string): { lo: number; hi: number }[] {
+    const t = r?.t
+    if (!r || !t || t.k !== 'array') return this.fault(`${what} is an ARRAY[*] that was not given an array in this call`)
+    return t.dims
   }
 
   intExpr(e: Expr, ctx: Ctx, what: string): Getter {

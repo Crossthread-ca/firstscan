@@ -74,6 +74,9 @@ function commonOf(c: Compiler, vals: Val[], loc: Loc, fn: string): Type | null {
     else if (t.k === 'time' && b.k === 'time' && t.name === b.name) { /* same */ }
     else if (t.k === 'bool' && b.k === 'bool') { /* same */ }
     else if (t === b) { /* same struct etc. */ }
+    // a pointer or an interface, or 0 for none
+    else if ((t.k === 'pointer' || t.k === 'itf') && ((b.k === 'anyint' && vals[i].cv === 0) || b.k === t.k)) { /* stays */ }
+    else if (t.k === 'anyint' && cv === 0 && (b.k === 'pointer' || b.k === 'itf')) { t = b; cv = undefined }
     else { c.err(loc, `${fn} cannot mix ${typeName(t)} and ${typeName(b)}`); return null }
   }
   if (t.k === 'anyint') return T.DINT
@@ -263,6 +266,8 @@ const DEFS: Record<string, Def> = {
       const t = r.r === 'val' || r.r === 'type' ? r.t : null
       if (!t) { c.err(loc, 'SIZEOF takes a variable or a type'); return c.bad() }
       if (t.k === 'error') return c.bad()
+      // ARRAY[*]: the size of the array that was handed in
+      if (t.k === 'array' && t.open && r.r === 'val' && r.slot) { const slot = r.slot; return val(T.UDINT, fr => { const a = slot.get(fr)?.t; return a ? sizeOf(a) : 0 }) }
       return val(T.ANYINT, () => 0, sizeOf(t))
     },
   },
@@ -284,8 +289,10 @@ const DEFS: Record<string, Def> = {
     params: ['arr', 'dim'],
     impl: (c, a, _ctx, loc) => {
       if (a[0].t.k !== 'array' || a[1].cv === undefined) { if (a[0].t.k !== 'error') c.err(loc, 'LOWER_BOUND takes an array and a constant dimension number'); return c.bad() }
-      const d = a[0].t.dims[a[1].cv - 1]
+      const n = a[1].cv - 1, d = a[0].t.dims[n]
       if (!d) { c.err(loc, `This array has no dimension ${a[1].cv}`); return c.bad() }
+      // ARRAY[*]: ask the array that was handed in
+      if (a[0].t.open) { const slot = a[0].slot; if (!slot) return c.bad(); return val(T.DINT, fr => c.openDims(slot.get(fr), 'The array')[n].lo) }
       return val(T.DINT, () => 0, d.lo)
     },
   },
@@ -293,8 +300,9 @@ const DEFS: Record<string, Def> = {
     params: ['arr', 'dim'],
     impl: (c, a, _ctx, loc) => {
       if (a[0].t.k !== 'array' || a[1].cv === undefined) { if (a[0].t.k !== 'error') c.err(loc, 'UPPER_BOUND takes an array and a constant dimension number'); return c.bad() }
-      const d = a[0].t.dims[a[1].cv - 1]
+      const n = a[1].cv - 1, d = a[0].t.dims[n]
       if (!d) { c.err(loc, `This array has no dimension ${a[1].cv}`); return c.bad() }
+      if (a[0].t.open) { const slot = a[0].slot; if (!slot) return c.bad(); return val(T.DINT, fr => c.openDims(slot.get(fr), 'The array')[n].hi) }
       return val(T.DINT, () => 0, d.hi)
     },
   },

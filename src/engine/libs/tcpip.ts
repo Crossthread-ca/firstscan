@@ -15,14 +15,21 @@ import { fn, type NativeDef } from './natives'
 
 // what the blocks report in nErrId
 const NO_MORE = 0x8001, NOT_FOUND = 0x8002, EXISTS = 0x8003, NOT_CONNECTED = 0x8004, NOT_LISTENING = 0x8005
-const WSA = 0x80070000, CONNREFUSED = WSA + 10061, MSGSIZE = WSA + 10040
+const WSA = 0x80070000, CONNREFUSED = WSA + 10061, CONNRESET = WSA + 10054, MSGSIZE = WSA + 10040
 const MAX_SOCKETS = 256
+const MAX_UDP = 8192          // TCPADS_MAXUDP_BUFFSIZE as the library ships it
+// TLS
+const TLS_INVALID_STATE = 0x8080, TLS_VERIFY_FAIL = 0x8087, TLS_HANDSHAKE_FAIL = 0x8089
+
+/** What was set on a socket made for TLS. No certificate file is read: only that something was given, and the shared secret. */
+interface Tls { listener: boolean; identity: string; key: number[] | null; ca: boolean; cert: boolean; noPeerCert: boolean }
 
 interface Datagram { bytes: number[]; host: string; port: number }
 interface Sock {
   handle: number
-  kind: 'tcp' | 'listener' | 'udp'
+  kind: 'tcp' | 'listener' | 'udp' | 'new'      // new: made for TLS, neither connected nor listening yet
   owner: object
+  tls?: Tls
   open: boolean
   localHost: string; localPort: number
   remoteHost: string; remotePort: number
@@ -31,6 +38,23 @@ interface Sock {
   pending: Sock[]           // a listener's connections nobody has accepted yet
   datagrams: Datagram[]     // what has arrived on a UDP socket
   groups: Set<string>
+}
+
+/** How the host's side of a TLS connection is set up: a shared secret, or else certificates (which are taken as good). */
+export interface HostTls { identity?: string; key?: string | number[] }
+
+/** What stops a TLS connection between a client and a listener; 0 when nothing does. */
+function handshake(client: Tls, server: Tls | undefined, noServerCheck: boolean): number {
+  if (!server) return TLS_HANDSHAKE_FAIL                    // the other side does not speak TLS
+  if (client.key || server.key) {
+    // a shared secret: the same bytes under the same name on both sides
+    const same = !!client.key && !!server.key && client.identity === server.identity && client.key.join() === server.key.join()
+    return same ? 0 : TLS_HANDSHAKE_FAIL
+  }
+  if (!server.cert) return TLS_HANDSHAKE_FAIL               // a server needs a certificate
+  if (!noServerCheck && !client.ca) return TLS_VERIFY_FAIL  // nothing to check the server's certificate against
+  if (!server.noPeerCert && !client.cert) return TLS_VERIFY_FAIL    // the server asks for a certificate and the client has none
+  return 0
 }
 
 /** The other side of a connection, for whoever runs the PLC. */
@@ -69,6 +93,7 @@ export class Net {
   connect(owner: object, host: string, port: number): number {
     const l = this.bound('listener', port)
     if (!l) return -CONNREFUSED
+    if (l.tls) return -CONNRESET          // the listener speaks TLS and this client does not
     const c = this.make('tcp', owner, this.freePort()), s = this.make('tcp', l.owner, port, l.localHost)
     if (!c || !s) { if (c) this.socks.delete(c.handle); return -NO_MORE }
     c.peer = s; s.peer = c
@@ -77,6 +102,52 @@ export class Net {
     l.pending.push(s)
     return c.handle
   }
+  // ── TLS ──
+  // Nothing is encrypted here and no certificate file is read. What is kept is what decides whether
+  // two sides can talk at all: both must use TLS, a shared secret must be the same on both sides,
+  // and with certificates each side must have been given what the other asks for.
+
+  /** A socket that will be a TLS client or a TLS listener once it has its certificates or its shared secret. */
+  tlsCreate(owner: object, listener: boolean): number {
+    const s = this.make('new', owner, 0)
+    if (!s) return -NO_MORE
+    s.tls = { listener, identity: '', key: null, ca: false, cert: false, noPeerCert: false }
+    return s.handle
+  }
+  /** One setting of such a socket. Only before it connects or listens. */
+  tlsSet(handle: number, what: 'ca' | 'crl' | 'cert' | 'psk', identity = '', key: number[] = []): number {
+    const s = this.get(handle)
+    if (!s?.tls) return -NOT_FOUND
+    if (s.kind !== 'new') return -TLS_INVALID_STATE
+    if (what === 'ca') s.tls.ca = true
+    else if (what === 'cert') s.tls.cert = true
+    else if (what === 'psk') { s.tls.identity = identity; s.tls.key = [...key] }
+    return 0
+  }
+  tlsListen(handle: number, host: string, port: number, noClientCert: boolean): number {
+    const s = this.get(handle)
+    if (!s?.tls || s.kind !== 'new') return -NOT_FOUND
+    if (this.bound('listener', port)) return -EXISTS
+    s.kind = 'listener'; s.localPort = port; s.localHost = host || '127.0.0.1'; s.tls.noPeerCert = noClientCert
+    return s.handle
+  }
+  tlsConnect(handle: number, host: string, port: number, noServerCheck: boolean): number {
+    const c = this.get(handle)
+    if (!c?.tls || c.kind !== 'new') return -NOT_FOUND
+    const l = this.bound('listener', port)
+    if (!l) return -CONNREFUSED
+    const stopped = handshake(c.tls, l.tls, noServerCheck)
+    if (stopped) return -stopped
+    const s = this.make('tcp', l.owner, port, l.localHost)
+    if (!s) return -NO_MORE
+    c.kind = 'tcp'; c.localPort = this.freePort()
+    c.peer = s; s.peer = c
+    c.remoteHost = host || l.localHost; c.remotePort = port
+    s.remoteHost = c.localHost; s.remotePort = c.localPort
+    l.pending.push(s)
+    return c.handle
+  }
+
   /** The next connection a listener has waiting: its handle, 0 when there is none. */
   accept(listener: number): number {
     const l = this.get(listener)
@@ -117,7 +188,7 @@ export class Net {
   udpSend(handle: number, host: string, port: number, bytes: number[]): number {
     const s = this.get(handle)
     if (!s || s.kind !== 'udp') return -NOT_FOUND
-    if (bytes.length > 32000) return -MSGSIZE
+    if (bytes.length > MAX_UDP) return -MSGSIZE
     const from = { bytes: [...bytes], host: s.localHost, port: s.localPort }
     // a group address reaches every socket on that port that joined the group; any other address is just the port
     const group = /^2(2[4-9]|3\d)\./.test(host)
@@ -138,14 +209,29 @@ export class Net {
 
   // ── for whoever runs the PLC ──
 
-  /** Connect to a port the PLC listens on. Null when nothing listens there. */
-  hostConnect(port: number): HostConnection | null {
-    const h = this.connect(this.host, '127.0.0.1', port)
+  /** A TLS socket of the host's, set up the way `tls` says. */
+  private hostTls(listener: boolean, tls: HostTls): number {
+    const h = this.tlsCreate(this.host, listener)
+    if (h < 0) return h
+    if (tls.key !== undefined) this.tlsSet(h, 'psk', tls.identity ?? '', typeof tls.key === 'string' ? [...tls.key].map(ch => ch.charCodeAt(0) & 0xff) : tls.key)
+    else { this.tlsSet(h, 'ca'); this.tlsSet(h, 'cert') }
+    return h
+  }
+  /**
+   * Connect to a port the PLC listens on. Null when nothing listens there, or when the two sides
+   * do not get through the TLS handshake. Give `tls` to connect to a TLS listener.
+   */
+  hostConnect(port: number, tls?: HostTls): HostConnection | null {
+    let h: number
+    if (tls) { const made = this.hostTls(false, tls); h = this.tlsConnect(made, '127.0.0.1', port, false); if (h < 0) this.close(made) }
+    else h = this.connect(this.host, '127.0.0.1', port)
     return h > 0 ? new HostConnection(this, this.socks.get(h)!) : null
   }
   /** Listen on a port for the PLC to connect to. `accept` gives the connections that have come in. */
-  hostListen(port: number): { accept: () => HostConnection | null; close: () => void } | null {
-    const h = this.listen(this.host, '127.0.0.1', port)
+  hostListen(port: number, tls?: HostTls): { accept: () => HostConnection | null; close: () => void } | null {
+    let h: number
+    if (tls) { const made = this.hostTls(true, tls); h = this.tlsListen(made, '127.0.0.1', port, false); if (h < 0) this.close(made) }
+    else h = this.listen(this.host, '127.0.0.1', port)
     if (h < 0) return null
     return {
       accept: () => { const c = this.accept(h); return c > 0 ? new HostConnection(this, this.socks.get(c)!) : null },
@@ -229,6 +315,22 @@ export const NET_NATIVES: Record<string, NativeDef> = {
     lastFrom.set(fr.self, { host: d.host, port: d.port })
     return d.bytes.length
   }),
+  // TLS: what = create | ca | crl | cert | psk | connect | listen. h = handle, s = host or identity, n = port or key length, p = key
+  __fs_net_tls: fn('__FS_NET_TLS', ['op', 'h', 's', 'n', 'p', 'flag'], 'sisipb', T.LINT, (_fr, c, what: string, h: number, s: string, n: number, p: any, flag: boolean) => {
+    const net = netOf(c)
+    switch (what) {
+      case 'create': return net.tlsCreate(c, flag)
+      case 'ca': case 'crl': case 'cert': return net.tlsSet(h, what)
+      case 'psk': {
+        let key: number[]
+        try { key = readAt(p, Math.min(Math.max(0, n), reach(p)), quiet) } catch { key = [] }
+        return net.tlsSet(h, 'psk', s, key)
+      }
+      case 'connect': return net.tlsConnect(h, s, n, flag)
+      case 'listen': return net.tlsListen(h, s, n, flag)
+    }
+    return 0
+  }),
   __fs_net_fromhost: fn('__FS_NET_FROMHOST', [], '', strType(15), fr => lastFrom.get(fr.self)?.host ?? ''),
   __fs_net_fromport: fn('__FS_NET_FROMPORT', [], '', T.UDINT, fr => lastFrom.get(fr.self)?.port ?? 0),
 }
@@ -244,14 +346,14 @@ const COMMON_OUT = `    bBusy : BOOL;
     nErrId : UDINT;`
 
 /** A block that does one thing on a rising edge of bExecute and has the answer on the next call. */
-function block(o: { name: string; inputs: string; outputs?: string; vars?: string; start: string; finish?: string; timeout?: string }): string {
+function block(o: { name: string; inputs: string; inout?: string; outputs?: string; vars?: string; start: string; finish?: string; timeout?: string }): string {
   return `
 FUNCTION_BLOCK ${o.name}
 VAR_INPUT
     sSrvNetId : T_AmsNetId := '';
 ${o.inputs}
 ${COMMON_IN(o.timeout)}
-END_VAR
+END_VAR${o.inout ? `\nVAR_IN_OUT\n${o.inout}\nEND_VAR` : ''}
 VAR_OUTPUT
 ${COMMON_OUT}${o.outputs ? '\n' + o.outputs : ''}
 END_VAR
@@ -295,6 +397,19 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+TYPE ST_TlsConnectFlags :
+STRUCT
+    bNoServerCertCheck : BOOL;
+    bIgnoreCnMismatch : BOOL;
+END_STRUCT
+END_TYPE
+
+TYPE ST_TlsListenFlags :
+STRUCT
+    bNoClientCert : BOOL;
+END_STRUCT
+END_TYPE
+
 TYPE E_SocketAcceptMode : (eACCEPT_ALL, eACCEPT_SEL_HOST, eACCEPT_SEL_PORT, eACCEPT_SEL_HOST_PORT); END_TYPE
 TYPE E_SocketConnectionState : (eSOCKET_DISCONNECTED, eSOCKET_CONNECTED, eSOCKET_SUSPENDED); END_TYPE
 TYPE E_SocketConnectionlessState : (eSOCKET_CLOSED, eSOCKET_CREATED, eSOCKET_TRANSIENT); END_TYPE
@@ -314,7 +429,26 @@ VAR_GLOBAL CONSTANT
     LISTEN_MODE_CLOSEALL : DWORD := 16#00000001;
     LISTEN_MODE_USEOPENED : DWORD := 16#00000002;
     CONNECT_MODE_ENABLEDBG : DWORD := 16#80000000;
-    TCPADS_MAXUDP_BUFFSIZE : UDINT := 32000;
+    TCPADS_MAXUDP_BUFFSIZE : UDINT := 16#2000;
+    TCPADS_TLS_HOSTNAME_SIZE : UDINT := 255;
+    TCPADS_TLS_CERTIFICATE_PATH_SIZE : UDINT := 255;
+    TCPADS_TLS_KEY_PASSWORD_SIZE : UDINT := 255;
+    TCPADS_TLS_PSK_IDENTITY_SIZE : UDINT := 255;
+    TCPADS_TLS_MAX_PSK_KEY_SIZE : UDINT := 128;
+    DEFAULT_TLSCONNECTFLAGS : ST_TlsConnectFlags := (bNoServerCertCheck := FALSE, bIgnoreCnMismatch := FALSE);
+    DEFAULT_TLSLISTENFLAGS : ST_TlsListenFlags := (bNoClientCert := FALSE);
+    TCPADSERROR_TLS_INVALID_STATE : UDINT := 16#8080;
+    TCPADSERROR_TLS_CA_NOTFOUND : UDINT := 16#8081;
+    TCPADSERROR_TLS_CERT_NOTFOUND : UDINT := 16#8082;
+    TCPADSERROR_TLS_KEY_NOTFOUND : UDINT := 16#8083;
+    TCPADSERROR_TLS_CA_INVALID : UDINT := 16#8084;
+    TCPADSERROR_TLS_CERT_INVALID : UDINT := 16#8085;
+    TCPADSERROR_TLS_KEY_INVALID : UDINT := 16#8086;
+    TCPADSERROR_TLS_VERIFY_FAIL : UDINT := 16#8087;
+    TCPADSERROR_TLS_SETUP : UDINT := 16#8088;
+    TCPADSERROR_TLS_HANDSHAKE_FAIL : UDINT := 16#8089;
+    TCPADSERROR_TLS_CIPHER_INVALID : UDINT := 16#808A;
+    TCPADSERROR_TLS_VERSION_INVALID : UDINT := 16#808B;
     TCPADSERROR_NOMOREENTRIES : UDINT := 16#8001;
     TCPADSERROR_NOTFOUND : UDINT := 16#8002;
     TCPADSERROR_ALREADYEXISTS : UDINT := 16#8003;
@@ -476,6 +610,61 @@ ${block({
   inputs: `    hSocket : T_HSOCKET;
     sMulticastAddr : STRING(15);`,
   start: `_r := __FS_NET('leave', hSocket.handle, sMulticastAddr);`,
+})}
+// ───────── TLS ─────────
+// Make a socket with FB_TlsSocketCreate, give it certificates or a shared secret, then connect it or
+// let it listen. From there the plain blocks send, receive, accept and close.
+${block({
+  name: 'FB_TlsSocketCreate',
+  inputs: '    bListener : BOOL := FALSE;',
+  outputs: '    hSocket : T_HSOCKET;',
+  start: `_r := __FS_NET_TLS('create', 0, '', 0, 0, bListener);`,
+  finish: 'hSocket.handle := LINT_TO_UDINT(_r);',
+})}${block({
+  name: 'FB_TlsSocketAddCa',
+  inputs: `    hSocket : T_HSOCKET;
+    sCaPath : STRING(TCPADS_TLS_CERTIFICATE_PATH_SIZE) := '';`,
+  start: `IF sCaPath = '' THEN _r := -16#8081; ELSE _r := __FS_NET_TLS('ca', hSocket.handle, '', 0, 0, FALSE); END_IF`,
+})}${block({
+  name: 'FB_TlsSocketAddCrl',
+  inputs: `    hSocket : T_HSOCKET;
+    sCrlPath : STRING(TCPADS_TLS_CERTIFICATE_PATH_SIZE) := '';`,
+  start: `_r := __FS_NET_TLS('crl', hSocket.handle, '', 0, 0, FALSE);`,
+})}${block({
+  name: 'FB_TlsSocketSetCert',
+  inputs: `    hSocket : T_HSOCKET;
+    sCertPath : STRING(TCPADS_TLS_CERTIFICATE_PATH_SIZE) := '';
+    sKeyPath : STRING(TCPADS_TLS_CERTIFICATE_PATH_SIZE) := '';
+    sKeyPwd : STRING(TCPADS_TLS_KEY_PASSWORD_SIZE) := '';`,
+  start: `IF sCertPath = '' THEN _r := -16#8082; ELSIF sKeyPath = '' THEN _r := -16#8083; ELSE _r := __FS_NET_TLS('cert', hSocket.handle, '', 0, 0, FALSE); END_IF`,
+})}${block({
+  name: 'FB_TlsSocketSetPsk',
+  inputs: `    hSocket : T_HSOCKET;
+    sIdentity : STRING(TCPADS_TLS_PSK_IDENTITY_SIZE) := '';
+    pskKey : PVOID := 0;
+    pskKeyLen : UDINT := 0;`,
+  start: `IF pskKey = 0 OR pskKeyLen = 0 OR pskKeyLen > TCPADS_TLS_MAX_PSK_KEY_SIZE THEN _r := -16#8088; ELSE _r := __FS_NET_TLS('psk', hSocket.handle, sIdentity, pskKeyLen, pskKey, FALSE); END_IF`,
+})}${block({
+  name: 'FB_TlsSocketConnect',
+  timeout: 'T#45S',
+  inputs: `    sRemoteHost : STRING(TCPADS_TLS_HOSTNAME_SIZE) := '';
+    nRemotePort : UDINT := 0;
+    flags : ST_TlsConnectFlags := DEFAULT_TLSCONNECTFLAGS;`,
+  inout: '    hSocket : T_HSOCKET;',
+  vars: '    {attribute \'hide\'} _h : UDINT;',
+  start: `_h := hSocket.handle;
+    _r := __FS_NET_TLS('connect', _h, sRemoteHost, nRemotePort, 0, flags.bNoServerCertCheck);`,
+  finish: 'hSocket := __FS_HSOCKET(_h);',
+})}${block({
+  name: 'FB_TlsSocketListen',
+  inputs: `    sLocalHost : T_IPv4Addr := '';
+    nLocalPort : UDINT := 0;
+    flags : ST_TlsListenFlags := DEFAULT_TLSLISTENFLAGS;`,
+  inout: '    hListener : T_HSOCKET;',
+  vars: '    {attribute \'hide\'} _h : UDINT;',
+  start: `_h := hListener.handle;
+    _r := __FS_NET_TLS('listen', _h, sLocalHost, nLocalPort, 0, flags.bNoClientCert);`,
+  finish: 'hListener := __FS_HSOCKET(_h);',
 })}
 // Keeps a connection to a server: connects while bEnable is TRUE, tries again every
 // tReconnect when it fails or is lost, and closes when bEnable drops.

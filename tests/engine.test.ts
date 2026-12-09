@@ -1410,3 +1410,50 @@ describe('FB_init with a reference', () => {
     expect(errors(run(src + prog('seq : FB_Seq(5);', '')))[0]).toMatch(/"refParts" of FB_init is a reference. It needs a variable/)
   })
 })
+
+describe('ARRAY[*]: an array of any size as VAR_IN_OUT', () => {
+  const LIB = `FUNCTION Total : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+VAR i : DINT; END_VAR
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO Total := Total + a[i]; END_FOR
+END_FUNCTION
+FUNCTION Fill : UDINT
+VAR_IN_OUT a : ARRAY[*] OF BYTE; END_VAR
+VAR_INPUT x : BYTE; END_VAR
+VAR i : DINT; END_VAR
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO a[i] := x; END_FOR
+Fill := SIZEOF(a);
+END_FUNCTION
+FUNCTION Corner : INT
+VAR_IN_OUT m : ARRAY[*, *] OF INT; END_VAR
+Corner := m[UPPER_BOUND(m, 1), UPPER_BOUND(m, 2)] + m[LOWER_BOUND(m, 1), LOWER_BOUND(m, 2)];
+END_FUNCTION
+FUNCTION Outer : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+Outer := Total(a) * 2.0;
+END_FUNCTION
+FUNCTION Past : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+Past := a[UPPER_BOUND(a, 1) + 1];
+END_FUNCTION
+`
+  it('reads and writes the array that is handed in, whatever its bounds', () => {
+    const plc = good(LIB + prog(`small : ARRAY[1..3] OF LREAL := [1.5, 2.5, 3.0]; big : ARRAY[-2..2] OF LREAL := [1, 2, 3, 4, 5]; bytes : ARRAY[10..15] OF BYTE; grid : ARRAY[0..1, 5..7] OF INT := [1, 2, 3, 4, 5, 6];
+      s1, s2, s3 : LREAL; n : UDINT; nCorner : INT; p : PVOID; q : PVOID; isNull : BOOL;`, `
+      s1 := Total(small); s2 := Total(big); s3 := Outer(small);
+      n := Fill(bytes, 7);
+      nCorner := Corner(grid);
+      p := SEL(TRUE, 0, ADR(bytes)); q := SEL(FALSE, 0, ADR(bytes)); isNull := q = 0;`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.n'), v(plc, 'MAIN.nCorner')]).toEqual([7, 15, 14, 6, 7])
+    expect(v(plc, 'MAIN.bytes')).toEqual([7, 7, 7, 7, 7, 7])
+    expect(v(plc, 'MAIN.isNull')).toBe(true)
+  })
+
+  it('stops at the bounds of that array, and refuses what cannot work', () => {
+    const past = run(LIB + prog('a : ARRAY[1..3] OF LREAL; x : LREAL;', 'x := Past(a);'))
+    expect(past.fault?.msg).toBe('Index 4 is outside a: the array that was handed in goes from 1 to 3')
+    expect(errors(run(LIB + prog('a : ARRAY[1..3] OF INT; x : LREAL;', 'x := Total(a);')))[0]).toMatch(/"a" needs a variable of type/)
+    expect(errors(run(LIB + prog('g : ARRAY[0..1, 0..1] OF LREAL; x : LREAL;', 'x := Total(g);')))[0]).toMatch(/"a" needs a variable of type/)
+    expect(errors(run(prog('a : ARRAY[*] OF INT;', '')))[0]).toBe('a is an ARRAY[*], which has no size of its own. Only a VAR_IN_OUT can be one: the array that is handed in decides the size')
+  })
+})

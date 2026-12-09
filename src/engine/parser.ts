@@ -476,8 +476,21 @@ class Parser {
       this.next()
       this.expectOp('[', 'Expected the bounds after ARRAY, like ARRAY[0..9] OF INT')
       const dims: { lo: Expr; hi: Expr }[] = []
+      if (this.isOp('*')) {
+        // ARRAY[*] or ARRAY[*, *]: the bounds come with the array that is handed in
+        let open = 0
+        for (;;) {
+          if (!this.isOp('*')) this.fail('An array has all its bounds given or all left open: ARRAY[*, *]')
+          this.next(); open++
+          if (!this.isOp(',')) break
+          this.next()
+        }
+        this.expectOp(']')
+        this.expectKw('of', 'Expected OF and the element type, like ARRAY[*] OF INT')
+        const elem = this.parseTypeRef()
+        return { k: 'array', dims: [], open, elem, loc: this.span(this.loc(t)) }
+      }
       for (;;) {
-        if (this.isOp('*')) this.fail('ARRAY[*] (variable length) is not supported yet. Give the bounds, like ARRAY[0..9]')
         const lo = this.parseExpr()
         this.expectOp('..', 'Array bounds are written as low..high, like ARRAY[0..9]')
         const hi = this.parseExpr()

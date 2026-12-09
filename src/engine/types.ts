@@ -17,7 +17,11 @@ export interface IntType { k: 'int'; name: string; bits: 8 | 16 | 32 | 64; signe
 export interface RealType { k: 'real'; name: 'REAL' | 'LREAL'; bits: 32 | 64 }
 export interface TimeType { k: 'time'; name: 'TIME' | 'LTIME' | 'DATE' | 'DT' | 'TOD' }
 export interface StringType { k: 'string'; len: number; wide: boolean }
-export interface ArrayType { k: 'array'; dims: { lo: number; hi: number }[]; elem: Type; size: number }
+export interface ArrayType {
+  k: 'array'; dims: { lo: number; hi: number }[]; elem: Type; size: number
+  /** ARRAY[*]: the bounds are those of the array that is handed in. */
+  open?: boolean
+}
 export interface Field { name: string; raw: string; type: Type; decl: VarDecl; init?: (fr: Frame) => any }
 export interface StructType {
   k: 'struct'; name: string; raw: string; fields: Field[]; byName: Map<string, Field>; union: boolean

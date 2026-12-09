@@ -603,11 +603,8 @@ describe('names from libraries FirstScan does not have', () => {
   const first = (src: string) => errors(run(src))[0]
 
   it('says which library an unknown block belongs to', () => {
-    expect(first(prog('a : FB_TcAlarm;', ''))).toBe('Unknown type "FB_TcAlarm". It belongs to Beckhoff\'s Tc3_EventLogger library, which FirstScan does not include')
-    expect(first(prog('s : FB_TlsSocketConnect;', ''))).toMatch(/Tc2_TcpIp \(TF6310, TCP\/IP\) library\. FirstScan has its own version of parts/)
-    expect(first(prog('c : FB_IotMqtt5Client;', ''))).toMatch(/Tc3_IotBase/)
-    expect(first(prog('p : FB_CTRL_PID;', ''))).toMatch(/Tc2_ControllerToolbox/)
-    expect(first(prog('j : FB_XmlDomParser;', ''))).toMatch(/Tc3_JsonXml library\. FirstScan has its own version of parts/)
+    expect(first(prog('p : FB_CTRL_PID;', ''))).toBe('Unknown type "FB_CTRL_PID". It belongs to Beckhoff\'s Tc2_ControllerToolbox (TF4100, controller toolbox) library, which FirstScan does not include')
+    expect(first(prog('f : FB_FileOpen;', ''))).toMatch(/Tc2_System library\. FirstScan has its own version of parts/)
     expect(first(prog('x : DINT;', 'x := ADSREAD(1);'))).toMatch(/Unknown name "ADSREAD"\. It belongs to Beckhoff's Tc2_System library\. FirstScan has its own version of parts of that library, but not of this/)
   })
 
@@ -1420,5 +1417,98 @@ describe('names from open-source libraries', () => {
     const plc = run(prog('t : TcoCore.TcoTask; i : ITcoObject;', ''))
     expect(errors(plc)[0]).toBe('Unknown type "TcoTask". It comes from TcOpen (the TcoCore family of open-source libraries). The firstscan command compiles such a library together with your project when the library\'s own project is in the same repository')
     expect(errors(plc)[1]).toMatch(/^Unknown type "ITcoObject"\. It comes from TcOpen/)
+  })
+})
+
+describe('sockets with TLS', () => {
+  /** A TLS server with a shared secret that answers every message with "ok:" and the message. */
+  const SERVER = (key: string) => prog(`
+    fbCreate : FB_TlsSocketCreate := (bListener := TRUE); fbPsk : FB_TlsSocketSetPsk; fbListen : FB_TlsSocketListen; fbAccept : FB_SocketAccept;
+    fbRecv : FB_SocketReceive; fbSend : FB_SocketSend; hListener, hSocket : T_HSOCKET; nState : INT; nErr : UDINT;
+    key : STRING(20) := '${key}'; rx : STRING(40); tx : STRING(60);`, `
+    CASE nState OF
+      0:  fbCreate(bExecute := TRUE);
+          IF NOT fbCreate.bBusy THEN fbCreate(bExecute := FALSE); hListener := fbCreate.hSocket; nState := 1; END_IF
+      1:  fbPsk(hSocket := hListener, sIdentity := 'line1', pskKey := ADR(key), pskKeyLen := INT_TO_UDINT(LEN(key)), bExecute := TRUE);
+          IF NOT fbPsk.bBusy THEN fbPsk(bExecute := FALSE); IF fbPsk.bError THEN nErr := fbPsk.nErrId; nState := 99; ELSE nState := 2; END_IF END_IF
+      2:  fbListen(sLocalHost := '127.0.0.1', nLocalPort := 8883, hListener := hListener, bExecute := TRUE);
+          IF NOT fbListen.bBusy THEN fbListen(hListener := hListener, bExecute := FALSE); IF fbListen.bError THEN nErr := fbListen.nErrId; nState := 99; ELSE nState := 10; END_IF END_IF
+      10: fbAccept(hListener := hListener, bExecute := TRUE);
+          IF NOT fbAccept.bBusy THEN fbAccept(bExecute := FALSE); IF fbAccept.bAccepted THEN hSocket := fbAccept.hSocket; nState := 20; END_IF END_IF
+      20: fbRecv(hSocket := hSocket, cbLen := SIZEOF(rx), pDest := ADR(rx), bExecute := TRUE);
+          IF NOT fbRecv.bBusy THEN fbRecv(bExecute := FALSE); IF fbRecv.bError THEN nState := 10; ELSIF fbRecv.nRecBytes > 0 THEN tx := CONCAT('ok:', rx); nState := 30; END_IF END_IF
+      30: fbSend(hSocket := hSocket, cbLen := INT_TO_UDINT(LEN(tx)) + 1, pSrc := ADR(tx), bExecute := TRUE);
+          IF NOT fbSend.bBusy THEN fbSend(bExecute := FALSE); nState := 20; END_IF
+    END_CASE`)
+  const CLIENT = (key: string, identity = 'line1') => prog(`
+    fbCreate : FB_TlsSocketCreate; fbPsk : FB_TlsSocketSetPsk; fbConnect : FB_TlsSocketConnect; fbLate : FB_TlsSocketSetPsk;
+    fbSend : FB_SocketSend; fbRecv : FB_SocketReceive; h : T_HSOCKET; nState : INT; nErr, nLate : UDINT;
+    key : STRING(20) := '${key}'; msg : STRING(20) := 'hello'; answer : STRING(60);`, `
+    CASE nState OF
+      0:  fbCreate(bExecute := TRUE);
+          IF NOT fbCreate.bBusy THEN fbCreate(bExecute := FALSE); h := fbCreate.hSocket; nState := 1; END_IF
+      1:  fbPsk(hSocket := h, sIdentity := '${identity}', pskKey := ADR(key), pskKeyLen := INT_TO_UDINT(LEN(key)), bExecute := TRUE);
+          IF NOT fbPsk.bBusy THEN fbPsk(bExecute := FALSE); nState := 2; END_IF
+      2:  fbConnect(sRemoteHost := '127.0.0.1', nRemotePort := 8883, hSocket := h, bExecute := TRUE);
+          IF NOT fbConnect.bBusy THEN fbConnect(hSocket := h, bExecute := FALSE); IF fbConnect.bError THEN nErr := fbConnect.nErrId; nState := 99; ELSE nState := 3; END_IF END_IF
+      3:  // a setting after the connection is refused
+          fbLate(hSocket := h, sIdentity := 'x', pskKey := ADR(key), pskKeyLen := 1, bExecute := TRUE);
+          IF NOT fbLate.bBusy THEN fbLate(bExecute := FALSE); nLate := fbLate.nErrId; nState := 10; END_IF
+      10: fbSend(hSocket := h, cbLen := INT_TO_UDINT(LEN(msg)) + 1, pSrc := ADR(msg), bExecute := TRUE);
+          IF NOT fbSend.bBusy THEN fbSend(bExecute := FALSE); nState := 20; END_IF
+      20: fbRecv(hSocket := h, cbLen := SIZEOF(answer), pDest := ADR(answer), bExecute := TRUE);
+          IF NOT fbRecv.bBusy THEN fbRecv(bExecute := FALSE); IF fbRecv.nRecBytes > 0 THEN nState := 30; END_IF END_IF
+    END_CASE`)
+  const pair = (serverKey: string, clientKey: string, identity?: string) => {
+    const net = new Net()
+    const server = new Plc([{ name: 'MAIN.st', text: SERVER(serverKey) }], { ...OPTS, net })
+    const client = new Plc([{ name: 'MAIN.st', text: CLIENT(clientKey, identity) }], { ...OPTS, net })
+    expect(errors(server)).toEqual([]); expect(errors(client)).toEqual([])
+    for (let i = 0; i < 12; i++) server.scan()
+    for (let i = 0; i < 40; i++) { server.scan(); client.scan() }
+    return { server, client, net }
+  }
+
+  it('connects two PLCs that share a secret', () => {
+    const { server, client } = pair('s3cret-key', 's3cret-key')
+    expect([v(client, 'MAIN.nState'), v(client, 'MAIN.answer'), v(client, 'MAIN.nErr')]).toEqual([30, 'ok:hello', 0])
+    expect(v(server, 'MAIN.hSocket.remoteAddr.sAddr')).toBe('127.0.0.1')
+    expect(v(client, 'MAIN.h.remoteAddr.nPort')).toBe(8883)
+    expect(v(client, 'MAIN.nLate')).toBe(0x8080)            // TCPADSERROR_TLS_INVALID_STATE
+  })
+
+  it('refuses a wrong secret, a wrong identity and a client without TLS', () => {
+    const wrongKey = pair('s3cret-key', 'other-key')
+    expect([v(wrongKey.client, 'MAIN.nState'), v(wrongKey.client, 'MAIN.nErr')]).toEqual([99, 0x8089])       // TCPADSERROR_TLS_HANDSHAKE_FAIL
+    const wrongName = pair('s3cret-key', 's3cret-key', 'line2')
+    expect(v(wrongName.client, 'MAIN.nErr')).toBe(0x8089)
+    // from outside: without TLS, with the wrong secret, with the right one
+    const { net, server } = pair('s3cret-key', 's3cret-key')
+    expect(net.hostConnect(8883)).toBeNull()
+    expect(net.hostConnect(8883, { identity: 'line1', key: 'nope' })).toBeNull()
+    const conn = net.hostConnect(8883, { identity: 'line1', key: 's3cret-key' })!
+    expect(conn).not.toBeNull()
+    void server
+  })
+
+  it('uses certificates: each side must have been given what the other asks for', () => {
+    const src = (ca: boolean, cert: boolean, noCheck: boolean) => prog(`
+      mk, mkL : FB_TlsSocketCreate; ca : FB_TlsSocketAddCa; cert, certL : FB_TlsSocketSetCert; con : FB_TlsSocketConnect; lis : FB_TlsSocketListen;
+      h, hL : T_HSOCKET; n : INT; flags : ST_TlsConnectFlags; noPath : FB_TlsSocketAddCa; nNoPath : UDINT;`, `
+      n := n + 1;
+      flags.bNoServerCertCheck := ${noCheck ? 'TRUE' : 'FALSE'};
+      mkL(bListener := TRUE, bExecute := TRUE); IF n = 2 THEN hL := mkL.hSocket; END_IF
+      certL(hSocket := hL, sCertPath := 'c:\\\\certs\\\\server.crt', sKeyPath := 'c:\\\\certs\\\\server.key', bExecute := n >= 3);
+      lis(nLocalPort := 443, hListener := hL, bExecute := n >= 5);
+      mk(bExecute := TRUE); IF n = 2 THEN h := mk.hSocket; END_IF
+      ${ca ? "ca(hSocket := h, sCaPath := 'c:\\\\certs\\\\ca.crt', bExecute := n >= 3);" : ''}
+      ${cert ? "cert(hSocket := h, sCertPath := 'c:\\\\certs\\\\client.crt', sKeyPath := 'c:\\\\certs\\\\client.key', bExecute := n >= 3);" : ''}
+      noPath(hSocket := h, sCaPath := '', bExecute := n >= 3); nNoPath := noPath.nErrId;
+      con(sRemoteHost := 'plc.example', nRemotePort := 443, flags := flags, hSocket := h, bExecute := n >= 8);`)
+    const result = (ca: boolean, cert: boolean, noCheck = false) => { const plc = good(src(ca, cert, noCheck), 12); return [v(plc, 'MAIN.con.bError'), v(plc, 'MAIN.con.nErrId'), v(plc, 'MAIN.nNoPath')] }
+    expect(result(true, true)).toEqual([false, 0, 0x8081])           // an empty path: the CA certificate is not found
+    expect(result(false, true)).toEqual([true, 0x8087, 0x8081])      // nothing to check the server against
+    expect(result(false, true, true)).toEqual([false, 0, 0x8081])    // told not to check
+    expect(result(true, false)).toEqual([true, 0x8087, 0x8081])      // the server asks for a client certificate
   })
 })

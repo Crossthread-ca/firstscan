@@ -3,6 +3,7 @@
 
 import type { Arg, Loc } from './ast'
 import type { Compiler, Ctx, Val } from './compiler'
+import { addressOf } from './bytes'
 import { NATIVES } from './libs/natives'
 import { JSON_NATIVES } from './libs/json'
 import { MQTT_NATIVES } from './libs/mqtt'
@@ -10,6 +11,7 @@ import { NET_NATIVES } from './libs/tcpip'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
+  typeClass,
 } from './types'
 
 const NOFRAME: Frame = { self: {}, loc: {} }
@@ -305,6 +307,51 @@ const DEFS: Record<string, Def> = {
       return val(T.BOOL, fr => s(fr) instanceof Ref)
     },
   },
+  // __QUERYPOINTER(itf, p): a pointer to the function block behind an interface variable
+  __querypointer: {
+    params: ['from', 'to'],
+    impl: (c, a, _ctx, loc) => {
+      const [from, to] = a
+      if (from.t.k === 'error' || to.t.k === 'error') return c.bad()
+      if (to.t.k !== 'pointer' || !to.set) { c.err(loc, 'The second value of __QUERYPOINTER must be a pointer variable'); return c.bad() }
+      if (from.t.k !== 'itf') { c.err(loc, 'The first value of __QUERYPOINTER must be an interface variable'); return c.bad() }
+      const g = from.get, set = to.set, want = to.t.to
+      return val(T.BOOL, fr => {
+        const o = g(fr)
+        // the pointer must fit what is behind the interface: a pointer to another kind of block stays 0
+        if (o && (want.k !== 'fb' || c.isDerived(o.$t, want.pou))) { set(fr, new Ref({ v: o }, 'v', o.$t.type)); return true }
+        set(fr, null)
+        return false
+      })
+    },
+  },
+  // __VARINFO(x): what is known about a variable, as a __SYSTEM.VAR_INFO
+  __varinfo: {
+    params: ['x'], lazy: true,
+    impl: (c, _a, ctx, loc, raw) => {
+      if (raw.length !== 1 || !raw[0].value) { c.err(loc, '__VARINFO takes one variable'); return c.bad() }
+      const e = raw[0].value
+      const v = c.expr(e, { ...ctx, noProbe: true })
+      if (v.t.k === 'error') return c.bad()
+      const info = c.resolveType({ k: 'name', name: 'var_info', raw: 'VAR_INFO', loc }, ctx.file)
+      if (info.k !== 'struct') return c.bad()
+      const t = v.t.k === 'anyint' ? T.DINT : v.t.k === 'anyreal' ? T.LREAL : v.t
+      // the name as it is written: the last part of fbAxis.stStatus.bReady
+      const symbol = (e.k === 'name' || e.k === 'member' ? e.raw : c.files[ctx.file]?.text.slice(e.loc.pos, e.loc.end) ?? '').slice(0, 39)
+      const size = sizeOf(t), elem = t.k === 'array' ? t.elem : t
+      // local: the first name belongs to the block or the call this code is in
+      let root = e
+      while (root.k === 'member' || root.k === 'index' || root.k === 'deref') root = root.obj
+      const local = root.k === 'name' && !!(ctx.call?.byName.has(root.name) || ctx.pou?.byName.has(root.name))
+      const fixed = {
+        byteoffset: 0, area: 0, bitno: t.k === 'bool' ? 0 : -1, bitsize: Math.min(size * 8, 32767), bitaddress: 0,
+        typeclass: typeClass(t), typename: typeName(t).slice(0, 79), numelements: t.k === 'array' ? t.size : 1,
+        basetypeclass: typeClass(elem), elembitsize: sizeOf(elem) * 8, memoryarea: local ? 1 : 0, symbol, comment: '',
+      }
+      const ref = v.ref
+      return { r: 'val', t: info, get: fr => ({ ...fixed, byteaddress: ref ? addressOf(safeRef(ref, fr)) >>> 0 : 0 }) }
+    },
+  },
   __queryinterface: {
     params: ['from', 'to'],
     impl: (c, a, _ctx, loc) => {
@@ -471,6 +518,9 @@ function convert(c: Compiler, name: string, to: Type, a: Val, loc: Loc): Val {
       return no()
   }
 }
+
+/** A reference that is not bound has no place: that is 0, not a fault. */
+function safeRef(ref: (fr: Frame) => Ref | null, fr: Frame): Ref | null { try { return ref(fr) } catch { return null } }
 
 export function compileBuiltin(c: Compiler, name: string, args: Arg[], ctx: Ctx, loc: Loc): Val {
   const conv = Object.prototype.hasOwnProperty.call(DEFS, name) ? null : convTarget(name)

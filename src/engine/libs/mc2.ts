@@ -838,6 +838,7 @@ END_VAR
 VAR_OUTPUT
     Done : BOOL;
     Busy : BOOL;
+    Active : BOOL;
     CommandAborted : BOOL;
     Error : BOOL;
     ErrorID : UDINT;
@@ -884,6 +885,7 @@ IF Busy THEN
         Busy := FALSE; Done := TRUE;
     END_IF
 END_IF
+Active := Busy;
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK MC_SetPosition

@@ -219,6 +219,8 @@ function home(o: object): number {
 }
 
 export function addressOf(p: unknown): number {
+  // an interface variable holds the function block itself
+  if (p && typeof p === 'object' && !(p instanceof Ref)) return home(p)
   if (!(p instanceof Ref)) return 0
   const x = p.o[p.k]
   // a structure, an array or a function block is one thing wherever a pointer to it was taken

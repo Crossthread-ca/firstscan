@@ -1241,3 +1241,86 @@ describe('start-up', () => {
     expect(v(plc, 'MAIN.n')).toBe(6)
   })
 })
+
+describe('references through properties, interfaces and derived structures', () => {
+  const DRIVE = `
+INTERFACE I_Drive
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK FB_Drive IMPLEMENTS I_Drive
+VAR_INPUT nSpeed : INT; END_VAR
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+GET
+DriveRef REF= THIS^;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Task
+VAR_INPUT Parent : I_Drive; END_VAR
+VAR nSeen : INT; bValid : BOOL; END_VAR
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+GET
+IF Parent <> 0 THEN DriveRef REF= Parent.DriveRef; END_IF
+END_GET
+END_PROPERTY
+METHOD Run
+bValid := __ISVALIDREF(DriveRef);
+IF bValid THEN DriveRef.nSpeed := DriveRef.nSpeed + 10; nSeen := DriveRef.nSpeed; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+`
+  it('reads and writes through a reference property, also one an interface declares', () => {
+    const plc = good(DRIVE + prog('d : FB_Drive; t, loose : FB_Task; a, b : BOOL; viaItf : INT; i : I_Drive;', `
+      t.Parent := d; t.Run(); t.Run(); a := t.bValid;
+      loose.Run(); b := loose.bValid;
+      i := d; i.DriveRef.nSpeed := i.DriveRef.nSpeed + 1; viaItf := i.DriveRef.nSpeed;`), 1)
+    expect([v(plc, 'MAIN.d.nSpeed'), v(plc, 'MAIN.t.nSeen'), v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.viaItf')]).toEqual([21, 20, true, false, 21])
+  })
+
+  it('binds a reference property from outside with REF= when it has a SET part', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Inspector\nVAR_OUTPUT n : INT; END_VAR\nVAR _data : REFERENCE TO INT; END_VAR\nPROPERTY Data : REFERENCE TO INT\nGET\nData REF= _data;\nEND_GET\nSET\n_data REF= Data;\nEND_SET\nEND_PROPERTY\nIF __ISVALIDREF(_data) THEN _data := _data + 1; n := _data; END_IF\nEND_FUNCTION_BLOCK\n`
+      + prog('insp : FB_Inspector; count : INT := 40; ok : BOOL;', 'insp.Data REF= count; insp(); insp(); ok := __ISVALIDREF(insp.Data);'), 1)
+    expect([v(plc, 'MAIN.count'), v(plc, 'MAIN.insp.n'), v(plc, 'MAIN.ok')]).toEqual([42, 42, true])
+  })
+
+  it('gives a pointer to the function block behind an interface', () => {
+    const plc = good(DRIVE + `FUNCTION_BLOCK FB_Other IMPLEMENTS I_Drive\nVAR d : FB_Drive; END_VAR\nPROPERTY DriveRef : REFERENCE TO FB_Drive\nGET\nDriveRef REF= d;\nEND_GET\nEND_PROPERTY\nEND_FUNCTION_BLOCK\n`
+      + prog('d : FB_Drive; o : FB_Other; i, nothing : I_Drive; p, q : POINTER TO FB_Drive; a, b, c, same : BOOL; n : INT;', `
+      i := d; a := __QUERYPOINTER(i, p);
+      IF a THEN p^.nSpeed := 7; n := d.nSpeed; same := p = ADR(d); END_IF
+      i := o; b := __QUERYPOINTER(i, q);
+      c := __QUERYPOINTER(nothing, q);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.n'), v(plc, 'MAIN.same'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c')]).toEqual([true, 7, true, false, false])
+  })
+
+  it('binds a reference to a structure that extends the one it is declared for', () => {
+    const src = `TYPE ST_Base : STRUCT nId : INT; END_STRUCT END_TYPE\nTYPE ST_Wide EXTENDS ST_Base : STRUCT fValue : REAL; END_STRUCT END_TYPE\nTYPE ST_Else : STRUCT nId : INT; END_STRUCT END_TYPE\n`
+      + `FUNCTION_BLOCK FB_Mark\nVAR_IN_OUT io : ST_Base; END_VAR\nio.nId := io.nId + 1;\nEND_FUNCTION_BLOCK\n`
+    const plc = good(src + prog('w : ST_Wide; r : REFERENCE TO ST_Base; m : FB_Mark;', 'r REF= w; r.nId := 5; m(io := w);'))
+    expect([v(plc, 'MAIN.w.nId'), v(plc, 'MAIN.w.fValue')]).toEqual([6, 0])
+    expect(errors(run(src + prog('e : ST_Else; m : FB_Mark;', 'm(io := e);')))[0]).toMatch(/"io" needs a variable of type ST_Base, but this is ST_Else/)
+  })
+
+  it('sets up every element of an array of function blocks with the same FB_init values', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Slot\nVAR nSize : INT; pOwner : POINTER TO INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; size : INT; owner : POINTER TO INT; END_VAR\nnSize := size; pOwner := owner;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+      + prog('own : INT := 3; slots : ARRAY[0..2] OF FB_Slot(4, ADR(own)); total : INT; same : BOOL;', 'total := slots[0].nSize + slots[1].nSize + slots[2].nSize; same := slots[2].pOwner = ADR(own);'))
+    expect([v(plc, 'MAIN.total'), v(plc, 'MAIN.same')]).toEqual([12, true])
+  })
+
+  it('tells what is known about a variable with __VARINFO', () => {
+    const plc = good('TYPE ST_Cfg : STRUCT a : INT; b : LREAL; END_STRUCT END_TYPE\n' + prog(`info : __SYSTEM.VAR_INFO; cfg : ST_Cfg; list : ARRAY[1..5] OF WORD; flag : BOOL; ref : REFERENCE TO ST_Cfg;
+      s1, s2, s3, s4, tn : STRING; c1, c2, bc : DWORD; n, bits, bitNo : DINT; area : __SYSTEM.MEMORY_AREA; addr, addr2, none : DWORD;`, `
+      info := __VARINFO(cfg); s1 := info.Symbol; tn := info.TypeName; c1 := info.TypeClass; bits := info.BitSize; area := info.MemoryArea; addr := info.ByteAddress;
+      info := __VARINFO(cfg); addr2 := info.ByteAddress;
+      info := __VARINFO(list); s2 := info.Symbol; c2 := info.TypeClass; n := UDINT_TO_DINT(info.NumElements); bc := info.BaseTypeClass;
+      info := __VARINFO(cfg.b); s3 := info.Symbol;
+      info := __VARINFO(flag); bitNo := info.BitNo;
+      info := __VARINFO(ref); s4 := info.Symbol; none := info.ByteAddress;`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.tn'), v(plc, 'MAIN.c1'), v(plc, 'MAIN.bits'), v(plc, 'MAIN.area')]).toEqual(['cfg', 'ST_Cfg', 28, 128, 1])
+    expect([v(plc, 'MAIN.s2'), v(plc, 'MAIN.c2'), v(plc, 'MAIN.n'), v(plc, 'MAIN.bc'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.bitNo'), v(plc, 'MAIN.s4')]).toEqual(['list', 26, 5, 3, 'b', 0, 'ref'])
+    expect(v(plc, 'MAIN.addr')).toBe(v(plc, 'MAIN.addr2'))
+    expect(v(plc, 'MAIN.addr')).not.toBe(0)
+    expect(v(plc, 'MAIN.none')).toBe(0)       // a reference that is not bound has no place
+  })
+})

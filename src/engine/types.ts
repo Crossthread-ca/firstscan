@@ -22,6 +22,8 @@ export interface Field { name: string; raw: string; type: Type; decl: VarDecl; i
 export interface StructType {
   k: 'struct'; name: string; raw: string; fields: Field[]; byName: Map<string, Field>; union: boolean
   decl: TypeDecl; file: number; done: boolean
+  /** The structure it EXTENDS. */
+  base?: StructType
 }
 export interface EnumType {
   k: 'enum'; name: string; raw: string; base: IntType
@@ -49,7 +51,13 @@ export class Ref {
   constructor(public o: any, public k: string | number, public t?: Type) {}
   get v() { return this.o[this.k] }
   set v(x: any) { this.o[this.k] = x }
-  same(b: Ref | null) { return !!b && b.o === this.o && b.k === this.k }
+  /** Do both point at the same place? A structure, array or function block is one place however the pointer to it was made. */
+  same(b: Ref | null): boolean {
+    if (!b) return false
+    if (b.o === this.o && b.k === this.k) return true
+    const x = this.o[this.k]
+    return !!x && typeof x === 'object' && !(x instanceof Ref) && x === b.o[b.k]
+  }
 }
 
 export interface VarInfo {

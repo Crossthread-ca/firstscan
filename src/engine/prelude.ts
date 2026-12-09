@@ -325,6 +325,29 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+// What __VARINFO tells about a variable. The numbers of the memory areas are not in the documentation.
+{attribute 'qualified_only'}
+TYPE MEMORY_AREA : (MEM_GLOBAL, MEM_LOCAL, MEM_MEMORY, MEM_INPUT, MEM_OUTPUT, MEM_RETAIN); END_TYPE
+
+TYPE VAR_INFO :
+STRUCT
+    ByteAddress : DWORD;        // a number that stands for the place; FirstScan has no real addresses
+    ByteOffset : DWORD;
+    Area : DINT;
+    BitNo : INT;                // -1 for all but BOOL
+    BitSize : INT;
+    BitAddress : UDINT;
+    TypeClass : TYPE_CLASS;
+    TypeName : STRING(79);
+    NumElements : UDINT;
+    BaseTypeClass : TYPE_CLASS;
+    ElemBitSize : UDINT;
+    MemoryArea : MEMORY_AREA;
+    Symbol : STRING(39);        // the name of the variable
+    Comment : STRING(79);
+END_STRUCT
+END_TYPE
+
 // Every interface can be asked for another one with __QUERYINTERFACE.
 INTERFACE IQueryInterface
 END_INTERFACE

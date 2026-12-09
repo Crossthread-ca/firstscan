@@ -484,7 +484,7 @@ export class Compiler {
       const base = this.typeDecls.has(baseName) ? this.finishType(baseName) : this.types.get(baseName)
       if (base && base.k === 'struct') {
         if (base === s) this.err(loc, `${d.raw} cannot extend itself`)
-        else for (const f of base.fields) { s.fields.push(f); s.byName.set(f.name, f) }
+        else { s.base = base; for (const f of base.fields) { s.fields.push(f); s.byName.set(f.name, f) } }
       } else this.err({ ...d.def.extends.loc, file: td.file }, `${d.raw} can only extend another STRUCT`)
     }
     for (const fd of d.def.fields) {
@@ -704,7 +704,8 @@ export class Compiler {
         if (!part) { if (inherited?.[acc]) info[acc] = inherited[acc]; continue }
         const c = this.makeCallable(p.name, p.raw, acc, pou, part.vars, undefined, pou.file, p.loc, p.access, false)
         c.retType = type
-        if (acc === 'get' && info.byRef) c.retByRef = true
+        // a reference property: in GET the name is bound with REF=, in SET it is the reference that was handed in
+        if (info.byRef) c.retByRef = true
         info[acc] = c
       }
       pou.ownProps.push(info)
@@ -843,6 +844,17 @@ export class Compiler {
       }
       if (pou.fbInit && pou.fbInit.inputs.length > 2) this.err(loc, `${pou.raw} needs start values for FB_init: ${v.raw} : ${pou.raw}(${pou.fbInit.inputs.slice(2).map(i => i.raw + ' := …').join(', ')});`)
       return this.defaultOf(v.type)
+    }
+    if (v.type.k === 'array' && v.type.elem.k === 'fb' && d.ctorArgs && !d.init) {
+      // a : ARRAY[1..4] OF FB_Valve(nSize := 2); every element is set up with the same values
+      const pou = v.type.elem.pou, n = v.type.size
+      if (pou.abstract) this.err(loc, `${pou.raw} is ABSTRACT, so no instance of it can be declared. Declare one of the function blocks that extend it`)
+      const bind = this.bindInitArgs(pou, d.ctorArgs, ctx, loc)
+      return fr => {
+        const a = new Array(n)
+        for (let i = 0; i < n; i++) { const o = this.newInstance(pou, false); if (pou.fbInit) this.runFbInit(pou, o, bind, fr); a[i] = o }
+        return a
+      }
     }
     if (d.ctorArgs?.length) this.err(loc, `Only a function block with an FB_init method takes values in brackets`)
     if (d.init) return this.initOf(d.init, v.type, ctx)
@@ -1251,7 +1263,7 @@ export class Compiler {
       if (v.t.k === 'error') return null
       if (v.cv === 0) { const set0 = target.slot.set; return fr => { R.at = loc; set0(fr, null); return 0 } }
       if (!v.ref) { this.err({ ...s.value.loc, file: ctx.file }, 'The right side of REF= must be a variable'); return null }
-      if (!this.assignable(v.t, target.t)) this.err(loc, `${src} refers to ${typeName(target.t)}, but the right side is ${typeName(v.t)}`)
+      if (!this.bindable(v.t, target.t)) this.err(loc, `${src} refers to ${typeName(target.t)}, but the right side is ${typeName(v.t)}`)
       const set = target.slot.set, ref = v.ref
       return fr => { R.at = loc; set(fr, ref(fr)); return 0 }
     }
@@ -1280,6 +1292,13 @@ export class Compiler {
     if (to.k === 'fb' && from.k === 'fb') return this.isDerived(from.pou, to.pou)
     if (to.k === 'string' && from.k === 'string') return to.wide === from.wide
     if (to.k === 'pointer' && from.k === 'pointer') return true
+    return false
+  }
+
+  /** May a reference to `to` (a REFERENCE TO or a VAR_IN_OUT) be bound to a variable of type `from`? A structure that extends it may. */
+  private bindable(from: Type, to: Type): boolean {
+    if (this.assignable(from, to)) return true
+    if (from.k === 'struct' && to.k === 'struct') for (let s = from.base, n = 0; s && n < 64; s = s.base, n++) if (s === to) return true
     return false
   }
 
@@ -1725,7 +1744,18 @@ export class Compiler {
       // PROPERTY x : REFERENCE TO …: the GET part binds it, reads and writes go through
       const need = (fr: Frame): Ref => { const r = get(fr); if (!(r instanceof Ref)) c.fault(`The property ${what} is a reference that its GET part did not bind. Use ${what} REF= someVariable; there`); return r }
       const copy = this.isAggregate(p.type) ? this.copier(p.type) : null
-      return { r: 'val', t: p.type, name: 'property', get: fr => need(fr).v, ref: need, set: copy ? (fr, x) => copy(need(fr).v, x) : (fr, x) => { need(fr).v = x }, callable: p.type.k === 'fb' }
+      const slot = {
+        get: (fr: Frame) => { const r = get(fr); return r instanceof Ref ? r : null },
+        // obj.Prop REF= x hands the reference to the SET part
+        set: (fr: Frame, r: Ref | null) => {
+          const o = self(fr)
+          if (!o) c.fault(`The property ${what} was written through an interface that points at nothing (0)`)
+          const pi: PropInfo | undefined = o.$t.props.get(name)
+          if (!pi?.set) c.fault(`${o.$t.raw} has no SET for the property ${what}, so it cannot be bound with REF=`)
+          c.invoke(pi!.set!, o, { [name]: r })
+        },
+      }
+      return { r: 'val', t: p.type, name: 'property', get: fr => need(fr).v, ref: need, slot, set: copy ? (fr, x) => copy(need(fr).v, x) : (fr, x) => { need(fr).v = x }, callable: p.type.k === 'fb' }
     }
     const out: Val = { r: 'val', t: p.type, get, name: 'property' }
     if (p.set) {
@@ -1854,6 +1884,8 @@ export class Compiler {
             const pt = p.type ?? T.ERROR
             const ptype = pt.k === 'ref' ? pt.to : pt
             const need = (fr: Frame) => { const ob = g(fr); if (!ob) c.fault(`The property ${p.raw} was used through an interface that points at nothing (0). Assign a function block to it first`); return ob }
+            // PROPERTY x : REFERENCE TO …: what is read and written is the variable its GET part bound
+            if (pt.k === 'ref') return this.propVal({ name, raw: p.raw, type: ptype, byRef: true } as PropInfo, need, nloc, false)
             return {
               r: 'val', t: ptype, name: 'property',
               get: fr => { const ob = need(fr); const pi: PropInfo | undefined = ob.$t.props.get(name); if (!pi?.get) c.fault(`${ob.$t.raw} has no GET for ${p.raw}`); const l: Obj = {}; c.invoke(pi!.get!, ob, l); return l[name] },
@@ -2389,7 +2421,7 @@ export class Compiler {
         }
         if (!v.ref) { this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT or reference. It needs a variable, not a value or an expression`); continue }
         if (!v.set && v.ro && p.section === 'var_in_out' && !p.constant && !/ is an output of /.test(v.ro)) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
-        if (!this.assignable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
+        if (!this.bindable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
         const ref = v.ref
         before.push((fr, dst) => { dst[key] = ref(fr) })
         continue

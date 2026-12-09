@@ -9,6 +9,7 @@ import { MQTT_LIB } from './mqtt'
 import { TCPIP_LIB } from './tcpip'
 import { XML_LIB } from './xml'
 import { ETHERCAT_LIB } from './ethercat'
+import { EVENT_LIB } from './eventlogger'
 import { UTILITIES } from './utilities'
 
 export interface Library {
@@ -48,8 +49,9 @@ const mqtt = library('(Tc3_IotBase)', ['Tc3_IotBase'], MQTT_LIB)
 const tcpip = library('(Tc2_TcpIp)', ['Tc2_TcpIp'], TCPIP_LIB)
 const xml = library('(Tc3_JsonXml, XML)', ['Tc3_JsonXml'], XML_LIB)
 const ethercat = library('(Tc2_EtherCAT)', ['Tc2_EtherCAT'], ETHERCAT_LIB)
+const events = library('(Tc3_EventLogger)', ['Tc3_EventLogger'], EVENT_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat]
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events]
 
 /** The libraries a project needs, in the order they have to be compiled. */
 export function librariesFor(files: { text: string }[]): Library[] {

@@ -51,6 +51,9 @@ export interface Gvl {
 /** Does FirstScan have its own version of (part of) this Beckhoff library? Then a reference to it needs no project. */
 export function isBuiltInLibrary(name: string): boolean { const n = name.toLowerCase(); return LIBS.has(n) || n === 'tcunit' }
 
+/** What Beckhoff's libraries call their own lists of variables and constants. */
+const LIB_LISTS = new Set(['gvl', 'global_constants', 'global_variables', 'parameterlist', 'param', 'global_version'])
+
 export interface SourceFile {
   name: string; text: string
   /** Set for a file of a library project the project refers to: the library's namespace, such as TcoCore. */
@@ -103,7 +106,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -953,7 +956,17 @@ export class Compiler {
           ft = fld.type; key = fld.name
         } else {
           const vv = type.pou.byName.get(f.name)
-          if (!vv) { this.err(floc, `${type.raw} has no variable "${f.name}"`); continue }
+          if (!vv) {
+            // fb : FB_X := (Prop := 1): a property with a SET part gets the value through it
+            const prop = type.pou.props.get(f.name)
+            if (prop?.set && !prop.byRef) {
+              const pg = this.initOf(f.value, prop.type, ctx), name = prop.name, self = this
+              sets.push((fr, o) => { const pi: PropInfo | undefined = o.$t.props.get(name); if (pi?.set) self.invoke(pi.set, o, { [name]: pg(fr) }) })
+              continue
+            }
+            this.err(floc, `${type.raw} has no variable "${f.name}"`)
+            continue
+          }
           if (vv.byRef) { this.err(floc, `"${vv.raw}" is a reference and cannot be given a start value here`); continue }
           ft = vv.type; key = vv.key
         }
@@ -1819,10 +1832,16 @@ export class Compiler {
       case 'lib': {
         // Tc2_Standard.TON, Tc2_System.ADSLOGSTR …
         if (o.ns === undefined && isBuiltin(name)) return { r: 'builtin', name }
+        // Tc3_EventLogger.GVL.nLangId: the lists of a built-in library have no names of their own here
+        if (o.ns === undefined && LIB_LISTS.has(name) && !this.gvlByName.has(this.key(name, ctx.file))) return { r: 'lib' }
         return this.resolveName(name, raw, { pou: null, call: null, file: ctx.file, noProbe: true }, nloc, o.ns)
       }
       case 'gvl': {
         const v = o.gvl.byName.get(name)
+        if (!v && LIB_LISTS.has(o.gvl.name)) {
+          // a project with a list called GVL of its own, and code that means the GVL of a built-in library
+          for (const g of this.gvls) { const sv = g.system ? g.byName.get(name) : undefined; if (sv) return this.globalVal(g, sv, ctx) }
+        }
         if (!v) { this.err(nloc, `${o.gvl.raw} has no variable "${raw}"`); return this.bad() }
         return this.globalVal(o.gvl, v, ctx)
       }

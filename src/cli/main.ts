@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { isBuiltInLibrary } from '../engine/compiler'
+import { eventClassesIn, eventClassesSt, type EventClassDef } from '../engine/libs/eventlogger'
 import { importFiles, type Incoming, type ProjectFile } from '../engine/loader'
 import { Plc } from '../engine/plc'
 import { locate, plcprojInfo, type PlcprojInfo } from '../engine/tcxml'
@@ -132,6 +133,30 @@ function addLibraries(p: Project, proj: string, given: string) {
   }
 }
 
+/**
+ * The event classes of the TwinCAT project a PLC project belongs to, as the file TC_EVENTS that
+ * TwinCAT generates for the PLC code. They are kept in the .tsproj and in .tmc files, in the
+ * folder of the PLC project or the one above it.
+ */
+function addEventClasses(p: Project) {
+  if (p.files.some(f => f.name.toLowerCase() === 'tc_events')) return
+  const defs: EventClassDef[] = []
+  for (const dir of [p.root, dirname(p.root)]) {
+    let entries: string[]
+    try { entries = readdirSync(dir).sort() } catch { continue }
+    for (const e of entries) {
+      if (!/\.(tsproj|tmc)$/i.test(e)) continue
+      let text: string
+      try { text = readFileSync(join(dir, e), 'utf8') } catch { continue }
+      if (!text.includes('<EventId')) continue
+      for (const d of eventClassesIn(text)) if (!defs.some(x => x.name.toLowerCase() === d.name.toLowerCase())) defs.push(d)
+    }
+  }
+  if (!defs.length) return
+  p.files.push({ name: 'TC_EVENTS', text: eventClassesSt(defs), path: '(event classes of the TwinCAT project)', readOnly: true })
+  p.notes.push(`${defs.length} event class${defs.length === 1 ? '' : 'es'} of the TwinCAT project ${defs.length === 1 ? 'is' : 'are'} there as TC_EVENTS: ${defs.map(d => d.name).join(', ')}.`)
+}
+
 /** One project per .plcproj found; without one, everything under the path is one project. */
 export function loadProjects(path: string, opts: { libraries?: boolean } = {}): Project[] {
   const abs = resolve(path)
@@ -153,6 +178,7 @@ export function loadProjects(path: string, opts: { libraries?: boolean } = {}): 
     const root = dirname(pp)
     const r = projectFiles(pp, root, all)
     const p: Project = { name: basename(pp).replace(/\.plcproj$/i, ''), root, files: r.files, notes: r.notes, libraries: [], missing: [] }
+    addEventClasses(p)
     if (opts.libraries !== false) addLibraries(p, pp, abs)
     return p
   })

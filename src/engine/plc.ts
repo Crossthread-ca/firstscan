@@ -5,6 +5,7 @@ import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from 
 import { brokerOf, moveBroker, useBroker, type Broker } from './libs/mqtt'
 import { netOf, useNet, type Net } from './libs/tcpip'
 import { busOf, moveBus, type EtherCatBus } from './libs/ethercat'
+import { eventsOf, moveEvents, useEvents, type EventLog } from './libs/eventlogger'
 import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
@@ -37,6 +38,8 @@ export interface PlcOptions {
   net?: Net
   /** The simulated MQTT broker. Give two PLCs the same one (new Broker()) and they can publish to each other. */
   mqtt?: Broker
+  /** The event log. Give two PLCs the same one (new EventLog()) and a listener in one hears what the other sends. */
+  events?: EventLog
   /** The project's own library name, for code that writes it before its own names (MyLib.FB_X). */
   namespace?: string
 }
@@ -80,6 +83,7 @@ export class Plc {
     c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
     if (opts.net) useNet(c, opts.net)
     if (opts.mqtt) useBroker(c, opts.mqtt)
+    if (opts.events) useEvents(c, opts.events)
     c.ownNs = (opts.namespace ?? '').toLowerCase()
     try {
       c.compile(files)
@@ -156,6 +160,9 @@ export class Plc {
   /** The simulated EtherCAT bus: describe its slaves, change their state, give them parameters to read. */
   get ethercat(): EtherCatBus { return busOf(this.c) }
 
+  /** The event log: the messages the program sent, the alarms it raised, and a way to be told as it happens. */
+  get events(): EventLog { return eventsOf(this.c) }
+
   /** Cold start: every variable back to its start value, clock at zero. */
   reset() {
     if (!this.ok) return
@@ -166,6 +173,7 @@ export class Plc {
     brokerOf(this.c).clear()
     netOf(this.c).closeAll(this.c)
     busOf(this.c).restart()
+    eventsOf(this.c).clear()
     try { this.c.initStorage() } catch (e) { this.setFault(e) }
     this.afterInit()
     // symbol accessors read through the instances, which were rebuilt
@@ -362,6 +370,7 @@ export class Plc {
     this.c.R.tzMin = old.c.R.tzMin
     moveBroker(old.c, this.c)
     moveBus(old.c, this.c)
+    moveEvents(old.c, this.c)
     useNet(this.c, netOf(old.c))
     netOf(this.c).reown(old.c, this.c)
     this.moved = new Map()

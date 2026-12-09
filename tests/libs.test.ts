@@ -1867,3 +1867,173 @@ describe('EtherCAT: states and parameters on a simulated bus', () => {
     expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.c'), v(plc, 'MAIN.none'), v(plc, 'MAIN.id')]).toEqual(['Hi', 65, '', '5.39.16.2.1.1'])
   })
 })
+
+// ───────── the event logger ─────────
+
+import { EventLog, eventClassesIn, eventClassesSt } from '../src/engine/libs/eventlogger'
+
+const TSPROJ = `<TcSmProject><DataTypes>
+  <DataType>
+    <Name GUID="{A2DF9140-A915-47B1-9901-35CC79B09E92}" PersistentType="true">PumpEvents</Name>
+    <DisplayName TxtId=""><![CDATA[Pump station]]></DisplayName>
+    <EventId><Name Id="1">Started</Name><DisplayName TxtId=""><![CDATA[Pump {0} started at {1} %]]></DisplayName><Severity>Info</Severity></EventId>
+    <EventId><Name Id="2">HighLevel</Name><DisplayName TxtId=""><![CDATA[Level too high: it's above {0}]]></DisplayName><Severity>Error</Severity></EventId>
+    <EventId><Name Id="3">Tripped</Name><DisplayName TxtId=""><![CDATA[Pump tripped]]></DisplayName><Severity>Critical</Severity></EventId>
+  </DataType>
+  <DataType><Name GUID="{11111111-2222-3333-4444-555555555555}">Other</Name><EventId><Name Id="9">Note</Name><DisplayName><![CDATA[A note]]></DisplayName><Severity>Verbose</Severity></EventId></DataType>
+  <DataType><Name GUID="{99999999-0000-0000-0000-000000000000}">ST_NotAnEventClass</Name></DataType>
+</DataTypes></TcSmProject>`
+const TC_EVENTS = { name: 'TC_EVENTS.st', text: eventClassesSt(eventClassesIn(TSPROJ)) }
+const withEvents = (text: string, opts: any = {}) => { const plc = new Plc([{ name: 'MAIN.st', text }, TC_EVENTS], { ...OPTS, ...opts }); expect(errors(plc)).toEqual([]); return plc }
+
+describe('the event logger: Tc3_EventLogger', () => {
+  it('reads the event classes of a TwinCAT project', () => {
+    const defs = eventClassesIn(TSPROJ)
+    expect(defs.map(d => [d.name, d.guid, d.display, d.events.length])).toEqual([['PumpEvents', '{A2DF9140-A915-47B1-9901-35CC79B09E92}', 'Pump station', 3], ['Other', '{11111111-2222-3333-4444-555555555555}', '', 1]])
+    expect(defs[0].events[1]).toEqual({ name: 'HighLevel', id: 2, display: "Level too high: it's above {0}", severity: 'Error' })
+  })
+
+  it('sends a message with a source, arguments and its text', () => {
+    const plc = withEvents(prog(`fbMsg : FB_TcMessage; fbSource : FB_TcSourceInfo; fbPlain : FB_TcMessage; n : INT; hr, hrEarly : HRESULT; sText, sClass, sJson : STRING(255); bSame, bOther : BOOL; nId : UDINT; sev : TcEventSeverity; nSent : ULINT;`, `
+      n := n + 1;
+      IF n = 1 THEN
+        hrEarly := fbMsg.Send(0);                       // not created yet
+        fbSource.sName := 'Station A'; fbSource.ExtendName('/P-101');
+        hr := fbMsg.CreateEx(TC_EVENTS.PumpEvents.Started, fbSource);
+        fbMsg.ipArguments.Clear().AddString('P-101').AddLReal(62.5);
+        fbMsg.SetJsonAttribute('{"shift":"night"}');
+        fbMsg.Send(0);
+        fbMsg.RequestEventText(1033, sText, SIZEOF(sText)); fbMsg.RequestEventClassName(1033, sClass, SIZEOF(sClass)); fbMsg.GetJsonAttribute(sJson, SIZEOF(sJson));
+        bSame := fbMsg.EqualsToEventEntryEx(TC_EVENTS.PumpEvents.Started); bOther := fbMsg.EqualsToEventEntryEx(TC_EVENTS.PumpEvents.Tripped);
+        nId := fbMsg.nEventId; sev := fbMsg.eSeverity; nSent := fbMsg.nTimeSent;
+        fbPlain.Create(TC_EVENTS.Other.Note.uuidEventClass, TC_EVENTS.Other.Note.nEventId, TC_EVENTS.Other.Note.eSeverity, 0);
+        fbPlain.Send(0);
+      END_IF`))
+    const heard: any[] = []
+    plc.events.onEvent(e => heard.push(e))
+    plc.scan(); plc.scan()
+    expect(plc.fault).toBeNull()
+    expect(heard.map(e => [e.kind, e.className, e.eventName, e.eventId, e.severity, e.source, e.text])).toEqual([
+      ['message', 'PumpEvents', 'Started', 1, 1, 'Station A/P-101', 'Pump P-101 started at 62.5 %'],
+      ['message', 'Other', 'Note', 9, 0, 'MAIN.fbPlain', 'A note'],
+    ])
+    expect(heard[0].args).toEqual(['P-101', 62.5])
+    expect(heard[0].json).toBe('{"shift":"night"}')
+    expect(heard[0].time).toBe(OPTS.startTime)
+    expect([v(plc, 'MAIN.sText'), v(plc, 'MAIN.sClass'), v(plc, 'MAIN.sJson')]).toEqual(['Pump P-101 started at 62.5 %', 'Pump station', '{"shift":"night"}'])
+    expect([v(plc, 'MAIN.bSame'), v(plc, 'MAIN.bOther'), v(plc, 'MAIN.nId'), v(plc, 'MAIN.sev'), v(plc, 'MAIN.hr')]).toEqual([true, false, 1, 1, 0])
+    expect(v(plc, 'MAIN.hrEarly')).toBeLessThan(0)
+    expect(v(plc, 'MAIN.nSent')).toBeGreaterThan(0)
+    expect(plc.events.logged.length).toBe(2)
+  })
+
+  it('raises, confirms and clears an alarm', () => {
+    const plc = withEvents(prog(`fbAlarm, fbQuick : FB_TcAlarm; fbLogger : FB_TcEventLogger; bRaise, bConfirm, bClear, bMade : BOOL; hrTwice : HRESULT;
+      bRaised, bActive, bViaLogger : BOOL; eState : TcEventConfirmationState; tRaised : ULINT;`, `
+      IF NOT bMade THEN bMade := TRUE; fbAlarm.CreateEx(TC_EVENTS.PumpEvents.HighLevel, TRUE, 0); fbQuick.CreateEx(TC_EVENTS.PumpEvents.Tripped, FALSE, 0); END_IF
+      IF bRaise THEN bRaise := FALSE; fbAlarm.ipArguments.Clear().AddDInt(80); fbAlarm.Raise(0); hrTwice := fbAlarm.Raise(0); fbQuick.Raise(0); END_IF
+      IF bConfirm THEN bConfirm := FALSE; fbAlarm.Confirm(0); END_IF
+      IF bClear THEN bClear := FALSE; fbAlarm.Clear(0, FALSE); fbQuick.Clear(0, FALSE); END_IF
+      bRaised := fbAlarm.bRaised; bActive := fbAlarm.bActive; eState := fbAlarm.eConfirmationState; tRaised := fbAlarm.nTimeRaised;
+      bViaLogger := fbLogger.IsAlarmRaisedEx(TC_EVENTS.PumpEvents.HighLevel, 0);`))
+    const heard: string[] = []
+    plc.events.onEvent(e => heard.push(`${e.kind} ${e.eventName}: ${e.text}`))
+    const state = () => [v(plc, 'MAIN.bRaised'), v(plc, 'MAIN.bActive'), v(plc, 'MAIN.eState'), v(plc, 'MAIN.bViaLogger')]
+    plc.scan()
+    expect(state()).toEqual([false, false, 4, false])                 // Reset
+    set(plc, 'MAIN.bRaise', true); plc.scan(); plc.scan()
+    expect(state()).toEqual([true, true, 2, true])                    // WaitForConfirmation
+    expect(v(plc, 'MAIN.hrTwice')).toBe(1)                            // raised already: nothing new is logged
+    expect(v(plc, 'MAIN.tRaised')).toBeGreaterThan(0)
+    expect(plc.events.activeAlarms().map(a => [a.eventId, a.source, a.raised, a.confirmation])).toEqual([[2, 'MAIN.fbAlarm', true, 2], [3, 'MAIN.fbQuick', true, 0]])
+    // cleared before anybody confirmed it: it stays active until that is done
+    set(plc, 'MAIN.bClear', true); plc.scan(); plc.scan()
+    expect(state()).toEqual([false, true, 2, false])
+    set(plc, 'MAIN.bConfirm', true); plc.scan(); plc.scan()
+    expect(state()).toEqual([false, false, 3, false])                 // Confirmed
+    expect(heard).toEqual(["raised HighLevel: Level too high: it's above 80", 'raised Tripped: Pump tripped', "cleared HighLevel: Level too high: it's above 80", 'cleared Tripped: Pump tripped', "confirmed HighLevel: Level too high: it's above 80"])
+    plc.reset()
+    expect([plc.events.logged.length, plc.events.activeAlarms().length]).toEqual([0, 0])
+  })
+
+  it('tells a listener what passes its filter', () => {
+    const LISTENER = `FUNCTION_BLOCK FB_Count EXTENDS FB_ListenerBase2
+VAR_OUTPUT nMessages, nRaised, nCleared, nConfirmed : INT; sLast, sSource : STRING(255); nArgs : UDINT; END_VAR
+METHOD OnMessageSent : HRESULT
+VAR_INPUT fbEvent : REFERENCE TO FB_TcEvent; END_VAR
+nMessages := nMessages + 1;
+fbEvent.RequestEventText(1033, sLast, SIZEOF(sLast));
+sSource := fbEvent.ipSourceInfo.sName;
+END_METHOD
+METHOD OnAlarmRaised : HRESULT
+VAR_INPUT fbEvent : REFERENCE TO FB_TcEvent; END_VAR
+nRaised := nRaised + 1;
+END_METHOD
+METHOD OnAlarmCleared : HRESULT
+VAR_INPUT fbEvent : REFERENCE TO FB_TcEvent; END_VAR
+nCleared := nCleared + 1;
+END_METHOD
+METHOD OnAlarmConfirmed : HRESULT
+VAR_INPUT fbEvent : REFERENCE TO FB_TcEvent; END_VAR
+nConfirmed := nConfirmed + 1;
+END_METHOD
+END_FUNCTION_BLOCK
+`
+    const plc = withEvents(LISTENER + prog(`all, serious, pumpMessages, byName, notPump : FB_Count; fSerious, fPump, fName, fNot, fInner : FB_TcEventFilter; fbLogger : FB_TcEventLogger; fbAlarm : FB_TcAlarm; fbSrc : FB_TcSourceInfo; n : INT; bSer, bAll : BOOL;`, `
+      n := n + 1;
+      bSer := serious.bSubscribed; bAll := all.bSubscribed;
+      IF n = 1 THEN
+        all.Subscribe2(0);
+        fSerious.Clear().Severity.GreaterThan(TcEventSeverity.Warning);                               serious.Subscribe2(fSerious);
+        fPump.Clear().IsMessage().AND_OP().EventClass.EqualTo(TC_EVENTS.PumpEvents.Started.uuidEventClass); pumpMessages.Subscribe2(fPump);
+        fName.Clear().Source.Name.Like('%North%').OR_OP().EventId.EqualTo(9);                          byName.Subscribe2(fName);
+        fInner.Clear().EventClass.EqualTo(TC_EVENTS.PumpEvents.Started.uuidEventClass);
+        fNot.Clear().NOT_OP().FilterExpression(fInner);                                                notPump.Subscribe2(fNot);
+        fbAlarm.CreateEx(TC_EVENTS.PumpEvents.Tripped, TRUE, 0);
+        fbSrc.sName := 'North station';
+      END_IF
+      IF n = 2 THEN
+        fbLogger.SendMessageEx(TC_EVENTS.PumpEvents.Started, fbSrc, 0, 0);
+        fbLogger.SendMessageEx(TC_EVENTS.Other.Note, 0, 0, 0);
+        fbAlarm.Raise(0);
+      END_IF
+      IF n = 4 THEN fbLogger.ConfirmAllAlarms(0); fbLogger.ClearAllAlarms(0, FALSE); END_IF
+      IF n = 6 THEN serious.Unsubscribe(); fbLogger.SendMessageEx(TC_EVENTS.PumpEvents.Tripped, 0, 0, 0); END_IF
+      all.Execute(); serious.Execute(); pumpMessages.Execute(); byName.Execute(); notPump.Execute();`))
+    for (let i = 0; i < 8; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    const counts = (name: string) => [v(plc, `MAIN.${name}.nMessages`), v(plc, `MAIN.${name}.nRaised`), v(plc, `MAIN.${name}.nConfirmed`), v(plc, `MAIN.${name}.nCleared`)]
+    expect(counts('all')).toEqual([3, 1, 1, 1])
+    expect(counts('serious')).toEqual([0, 1, 1, 1])                   // unsubscribed before the last message
+    expect(counts('pumpMessages')).toEqual([2, 0, 0, 0])              // messages of the pump class only
+    expect(counts('byName')).toEqual([2, 0, 0, 0])                    // the source named North, or event number 9
+    expect(counts('notPump')).toEqual([1, 0, 0, 0])                   // everything that is not of the pump class
+    expect([v(plc, 'MAIN.pumpMessages.sLast'), v(plc, 'MAIN.byName.sSource')]).toEqual(['Pump tripped', 'MAIN.fbLogger'])
+    expect([v(plc, 'MAIN.bSer'), v(plc, 'MAIN.bAll')]).toEqual([false, true])
+  })
+
+  it('lets two PLCs share one event log, and clears logged events by a filter', () => {
+    const events = new EventLog()
+    const sender = withEvents(prog('fbLogger : FB_TcEventLogger; n : INT; settings : FB_TcClearLoggedEventsSettings; f : FB_TcEventFilter; done : BOOL;', `
+      n := n + 1;
+      IF n = 2 THEN fbLogger.SendMessageEx(TC_EVENTS.PumpEvents.Started, 0, 0, 0); fbLogger.SendMessageEx(TC_EVENTS.Other.Note, 0, 0, 0); END_IF
+      IF n = 5 THEN f.Clear().EventId.EqualTo(9); settings.AddFilter(f); done := fbLogger.ClearLoggedEvents(settings); END_IF`), { events })
+    const receiver = withEvents(`FUNCTION_BLOCK FB_Hear EXTENDS FB_ListenerBase2\nVAR_OUTPUT n : INT; END_VAR\nMETHOD OnMessageSent : HRESULT\nVAR_INPUT fbEvent : REFERENCE TO FB_TcEvent; END_VAR\nn := n + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+      + prog('h : FB_Hear; first : BOOL := TRUE;', 'IF first THEN first := FALSE; h.Subscribe2(0); END_IF\nh.Execute();'), { events })
+    for (let i = 0; i < 4; i++) { receiver.scan(); sender.scan() }
+    expect(v(receiver, 'MAIN.h.n')).toBe(2)
+    expect(events.logged.map(e => e.eventName)).toEqual(['Started', 'Note'])
+    for (let i = 0; i < 3; i++) { receiver.scan(); sender.scan() }
+    expect([v(sender, 'MAIN.done'), events.logged.map(e => e.eventName)]).toEqual([true, ['Started']])
+  })
+
+  it('has no event classes without a TwinCAT project, and says so', () => {
+    const plc = run(prog('m : FB_TcMessage;', 'm.CreateEx(TC_EVENTS.PumpEvents.Started, 0);'))
+    expect(errors(plc)[0]).toBe('Unknown name "TC_EVENTS". It holds the event classes of the TwinCAT project, which are kept in its .tsproj and .tmc files. The firstscan command reads them from there, and found none next to this project')
+    // an entry written by hand works all the same; its text is then its number
+    const own = good('VAR_GLOBAL CONSTANT\n  evMine : TcEventEntry := (uuidEventClass := (Data1 := 16#12345678, Data2 := 1, Data3 := 2, Data4 := [1, 2, 3, 4, 5, 6, 7, 8]), nEventId := 55, eSeverity := TcEventSeverity.Warning);\nEND_VAR\n'
+      + prog('m : FB_TcMessage; s : STRING; first : BOOL := TRUE;', 'IF first THEN first := FALSE; m.CreateEx(evMine, 0); m.Send(0); m.RequestEventText(1033, s, SIZEOF(s)); END_IF'))
+    expect(v(own, 'MAIN.s')).toBe('Event 55')
+    expect(own.events.logged[0].eventClass).toBe('{12345678-0001-0002-0102-030405060708}')
+  })
+})

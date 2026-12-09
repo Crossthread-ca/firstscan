@@ -2,14 +2,15 @@
 // part). Used to make the message for an unknown name say where the name comes from, instead
 // of leaving the reader to wonder whether they mistyped it.
 
-interface Home { library: string; partly?: boolean; notBeckhoff?: boolean }
+interface Home { library: string; partly?: boolean; notBeckhoff?: boolean; /** Said in place of the usual sentence. */ note?: string }
 
 const PATTERNS: [RegExp, Home][] = [
+  [/^tc_events$/, { library: 'Tc3_EventLogger', note: ' It holds the event classes of the TwinCAT project, which are kept in its .tsproj and .tmc files. The firstscan command reads them from there, and found none next to this project' }],
   [/^(_?internals_tco|tco|itco|etco)/, { library: 'TcOpen (the TcoCore family of open-source libraries)', notBeckhoff: true }],
   [/^(fb_socket|fb_clientserverconnection$|fb_serverclientconnection$|fb_tlssocket|t_hsocket$|t_hserver$|e_socket|esocket_|eaccept_|f_createserverhnd$|hsocket_to_string$|st_tls|st_sockaddr|tcpads_|connect_mode_|default_tls|listen_mode_)/, { library: 'Tc2_TcpIp (TF6310, TCP/IP)', partly: true }],
   [/^(fb_iot|tciotmqtt|st_iot|e_iot)/, { library: 'Tc3_IotBase (TF6701, MQTT and other IoT protocols)', partly: true }],
   [/^(fb_json|fb_xml|fb_jwt|sjsonvalue$|sxmlnode$|sxmlattribute$|sxmliterator$|ejsonvalue|sjsoniterator$)/, { library: 'Tc3_JsonXml', partly: true }],
-  [/^(fb_tcmessage|fb_tcalarm|fb_tcsourceinfo|fb_tcevent|fb_tcarguments|fb_listenerbase|fb_requesteventtext|fb_asyncstrresult|tcevententry$|tceventseverity$|tceventconfirmationstate$|tc_events$|tc_event_classes$|i_tcmessage$|i_tcarguments$|i_tcsourceinfo$|i_tceventbase$)/, { library: 'Tc3_EventLogger' }],
+  [/^(fb_tcmessage|fb_tcalarm|fb_tcsourceinfo|fb_tcevent|fb_tcarguments|fb_listenerbase|fb_requesteventtext|fb_asyncstrresult|tcevententry$|tceventseverity$|tceventconfirmationstate$|tc_events$|tc_event_classes$|i_tcmessage$|i_tcarguments$|i_tcsourceinfo$|i_tceventbase$)/, { library: 'Tc3_EventLogger', partly: true }],
   [/^(fb_ctrl_|e_ctrl_|st_ctrl_|ectrl_)/, { library: 'Tc2_ControllerToolbox (TF4100, controller toolbox)' }],
   [/^(fb_ec|st_ec|e_ec|f_convslavestatetostring$|f_ecgetlinklasterror)/, { library: 'Tc2_EtherCAT', partly: true }],
   [/^(fb_mb|fb_modbus|modbusrtu|st_mb)/, { library: 'Tc2_ModbusSrv or Tc2_ModbusRTU (TF6250, TF6255, Modbus)' }],
@@ -32,6 +33,7 @@ export function libraryHint(name: string): string {
   const n = name.toLowerCase()
   for (const [re, home] of PATTERNS) {
     if (!re.test(n)) continue
+    if (home.note) return home.note
     // not built in, but open source: the command line compiles such a library with the project when it finds it
     if (home.notBeckhoff) return ` It comes from ${home.library}. The firstscan command compiles such a library together with your project when the library's own project is in the same repository`
     return home.partly

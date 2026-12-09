@@ -634,6 +634,86 @@ bReset := FALSE;            // the reset button is a one-shot
 END_PROGRAM
 `
 
+const AXIS = `// Motion without a drive: the Tc2_MC2 blocks on a simulated axis.
+// The same code moves a real axis in TwinCAT.
+// Watch the position and the velocity in the scope.
+PROGRAM MAIN
+VAR
+    fbAxis    : AXIS_REF;           // the axis, simulated here
+    fbPower   : MC_Power;
+    fbMove    : MC_MoveAbsolute;
+    fbPause   : TON;
+    bEnable   : BOOL := TRUE;       // switch off: the move is refused
+    fTarget   : LREAL := 250.0;     // mm
+    fVelocity : LREAL := 400.0;     // mm/s
+    nStep     : INT;
+    nMoves    : DINT;
+END_VAR
+
+fbPower(Axis := fbAxis, Enable := bEnable,
+        Enable_Positive := TRUE, Enable_Negative := TRUE);
+
+// A rising edge of Execute starts the move.
+// Done comes when the axis stands at the target.
+fbMove(Axis := fbAxis, Execute := nStep = 10,
+       Position := fTarget, Velocity := fVelocity,
+       Acceleration := 1500.0, Deceleration := 1500.0);
+fbPause(IN := nStep = 20, PT := T#600MS);
+
+CASE nStep OF
+    0:  // wait until the drive is ready
+        IF fbPower.Status THEN
+            nStep := 10;
+        END_IF
+    10: // moving
+        IF fbMove.Done THEN
+            nMoves := nMoves + 1;
+            nStep := 20;
+        ELSIF fbMove.Error OR fbMove.CommandAborted THEN
+            nStep := 0;             // fbMove.ErrorID says why
+        END_IF
+    20: // a short rest, then back the other way
+        IF fbPause.Q THEN
+            IF fTarget > 0.0 THEN
+                fTarget := 0.0;
+            ELSE
+                fTarget := 250.0;
+            END_IF
+            nStep := 10;
+        END_IF
+END_CASE
+
+fbAxis.ReadStatus();                // refreshes fbAxis.Status
+END_PROGRAM
+`
+
+const PID = `// A PID controller from Tc2_Utilities holds the level of a tank.
+// Change fOutflow or fSetpoint in the watch list
+// and see the level settle again.
+PROGRAM MAIN
+VAR
+    fbPID     : FB_BasicPID;
+    fSetpoint : LREAL := 60.0;      // % level wanted
+    fLevel    : LREAL := 20.0;      // % level now
+    fValve    : LREAL;              // % opening of the inlet valve
+    fOutflow  : LREAL := 30.0;      // what the plant takes out
+    fKp       : LREAL := 4.0;       // gain
+    fTn       : LREAL := 6.0;       // integral time, s; 0 = no I part
+    fCycle    : LREAL;              // seconds between two calls
+END_VAR
+
+fCycle := UDINT_TO_LREAL(_TaskInfo[GETCURTASKINDEXEX()].CycleTime) * 1.0E-7;
+
+fbPID(fSetpointValue := fSetpoint, fActualValue := fLevel,
+      fCtrlCycleTime := fCycle, fKp := fKp, fTn := fTn,
+      fTv := 0.0, fTd := 0.0, bReset := FALSE);
+fValve := LIMIT(0.0, fbPID.fCtrlOutput, 100.0);
+
+// The tank: the valve fills it, the outflow empties it.
+fLevel := LIMIT(0.0, fLevel + (fValve - fOutflow) * fCycle * 0.5, 100.0);
+END_PROGRAM
+`
+
 const BLANK = `PROGRAM MAIN
 VAR
     nCycles : UDINT;
@@ -673,6 +753,16 @@ export const EXAMPLES: Example[] = [
     scene: motorScene,
     files: [{ name: 'MAIN', text: MOTOR }],
     scope: ['GVL_IO.bStart', 'GVL_IO.bStop', 'GVL_IO.bMotor', 'GVL_IO.bLampFault'],
+  },
+  {
+    id: 'axis', title: 'Motion axis', blurb: 'MC_Power and MC_MoveAbsolute on a simulated axis',
+    files: [{ name: 'MAIN', text: AXIS }],
+    scope: ['MAIN.fbAxis.NcToPlc.ActPos', 'MAIN.fbAxis.NcToPlc.ActVelo', 'MAIN.fbMove.Busy', 'MAIN.fbMove.Done'],
+  },
+  {
+    id: 'pid', title: 'PID control', blurb: 'FB_BasicPID holds a tank level',
+    files: [{ name: 'MAIN', text: PID }],
+    scope: ['MAIN.fSetpoint', 'MAIN.fLevel', 'MAIN.fValve'],
   },
   {
     id: 'blinker', title: 'Blinker', blurb: 'One TON timer, the shortest program here',

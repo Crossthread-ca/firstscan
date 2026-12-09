@@ -176,6 +176,9 @@ export const ELEMENTARY: Record<string, Type> = {
   __xint: T.LINT, __uxint: T.ULINT, __xword: T.LWORD, xint: T.LINT, uxint: T.ULINT, xword: T.LWORD,
   pvoid: { k: 'pointer', to: T.BYTE }, t_maxstring: { k: 'string', len: 255, wide: false },
   hresult: T.DINT, ulargeinteger: T.ULINT, filetime: T.ULINT,
+  // simple names from Tc2_System, Tc2_Utilities and Tc2_EtherCAT
+  t_amsnetid: { k: 'string', len: 23, wide: false }, t_amsport: T.UINT, t_ipv4addr: { k: 'string', len: 15, wide: false },
+  t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT,
 }
 
 export const strType = (len: number, wide = false): StringType =>

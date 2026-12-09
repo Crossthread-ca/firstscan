@@ -142,6 +142,43 @@ describe('examples', () => {
     expect(plc.lookup('MAIN.fTotal')!.get()).toBeGreaterThan(30)
   })
 
+  it('the motion axis goes back and forth, and refuses to move without its enable', () => {
+    const { plc } = build('axis')
+    const get = (path: string) => plc.lookup(path)!.get()
+    let far = 0, fast = 0
+    for (let i = 0; i < 500; i++) { plc.scan(); far = Math.max(far, get('MAIN.fbAxis.NcToPlc.ActPos')); fast = Math.max(fast, Math.abs(get('MAIN.fbAxis.NcToPlc.ActVelo'))) }
+    expect(plc.fault).toBeNull()
+    expect(far).toBe(250)
+    expect(fast).toBe(400)
+    expect(get('MAIN.nMoves')).toBeGreaterThanOrEqual(3)
+    // without the enable the axis stands, and the block says why
+    plc.lookup('MAIN.bEnable')!.set!(false)
+    for (let i = 0; i < 300; i++) plc.scan()
+    const moves = get('MAIN.nMoves'), pos = get('MAIN.fbAxis.NcToPlc.ActPos')
+    for (let i = 0; i < 300; i++) plc.scan()
+    expect(get('MAIN.nMoves')).toBe(moves)
+    expect(get('MAIN.fbAxis.NcToPlc.ActPos')).toBe(pos)
+    expect(get('MAIN.fbAxis.Status.Disabled')).toBe(true)
+    plc.lookup('MAIN.bEnable')!.set!(true)
+    for (let i = 0; i < 400; i++) plc.scan()
+    expect(get('MAIN.nMoves')).toBeGreaterThan(moves)
+  })
+
+  it('the PID example brings the level to its setpoint, and back after a disturbance', () => {
+    const { plc } = build('pid')
+    const get = (path: string) => plc.lookup(path)!.get()
+    for (let i = 0; i < 6000; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect(get('MAIN.fLevel')).toBeCloseTo(60, 1)
+    expect(get('MAIN.fValve')).toBeCloseTo(30, 0)
+    plc.lookup('MAIN.fOutflow')!.set!(55)
+    for (let i = 0; i < 200; i++) plc.scan()
+    expect(get('MAIN.fLevel')).toBeLessThan(59.9)
+    for (let i = 0; i < 6000; i++) plc.scan()
+    expect(get('MAIN.fLevel')).toBeCloseTo(60, 1)
+    expect(get('MAIN.fValve')).toBeCloseTo(55, 0)
+  })
+
   it('the three bugs show up one after the other', () => {
     const ex = exampleById('bugs')!
     let text = ex.files[0].text

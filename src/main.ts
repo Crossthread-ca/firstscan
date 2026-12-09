@@ -4,6 +4,7 @@ import './style.css'
 
 import type { Diagnostic } from './engine/ast'
 import { builtinNames } from './engine/builtins'
+import { LIBRARIES } from './engine/libs'
 import { Plc, type Sym } from './engine/plc'
 import { readTests } from './engine/tcunit'
 import { formatValue, typeName, type PouInfo, type Type } from './engine/types'
@@ -741,6 +742,8 @@ function completionNames(fileId: string): NameInfo[] {
     for (const [, t] of c.types) if (t.k === 'struct' || t.k === 'enum' || t.k === 'itf') add(t.raw, t.k === 'enum' ? 'enum' : 'class', t.k === 'struct' ? 'STRUCT' : t.k === 'enum' ? 'enum' : 'INTERFACE')
   }
   for (const n of builtinNames()) add(n.toUpperCase(), 'function')
+  // the libraries are only compiled in once a project uses them, so offer their names from the start
+  for (const lib of LIBRARIES) for (const n of lib.rawNames) add(n, /^(F_|[A-Z0-9_]+$)/.test(n) && !/^(MC_|FB_|RTC|PROFILER|NT_)/.test(n) ? 'function' : 'class', lib.covers[lib.covers.length > 1 ? 1 : 0])
   for (const n of ['INT_TO_REAL', 'REAL_TO_INT', 'INT_TO_STRING', 'REAL_TO_STRING', 'BOOL_TO_INT', 'TIME_TO_STRING', 'TO_INT', 'TO_REAL', 'TO_STRING', 'DINT_TO_REAL', 'LREAL_TO_REAL', 'INT_TO_DINT', 'STRING_TO_INT']) add(n, 'function')
   return out
 }

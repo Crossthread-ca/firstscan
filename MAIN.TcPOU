@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1"><POU Name="MAIN" Id="{d14d6247-3ce3-459f-be22-6ee3520279ed}" SpecialFunc="None"><Declaration><![CDATA[PROGRAM MAIN
+VAR
+    nFromTwinCAT : INT;
+END_VAR]]></Declaration><Implementation><ST><![CDATA[nFromTwinCAT := nFromTwinCAT + 2;]]></ST></Implementation></POU></TcPlcObject>

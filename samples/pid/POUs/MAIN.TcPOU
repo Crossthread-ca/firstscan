@@ -1,0 +1,31 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000013}" SpecialFunc="None">
+    <Declaration><![CDATA[// A PID controller from Tc2_Utilities holds the level of a tank.
+// Change fOutflow or fSetpoint in the watch list
+// and see the level settle again.
+PROGRAM MAIN
+VAR
+    fbPID     : FB_BasicPID;
+    fSetpoint : LREAL := 60.0;      // % level wanted
+    fLevel    : LREAL := 20.0;      // % level now
+    fValve    : LREAL;              // % opening of the inlet valve
+    fOutflow  : LREAL := 30.0;      // what the plant takes out
+    fKp       : LREAL := 4.0;       // gain
+    fTn       : LREAL := 6.0;       // integral time, s; 0 = no I part
+    fCycle    : LREAL;              // seconds between two calls
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fCycle := UDINT_TO_LREAL(_TaskInfo[GETCURTASKINDEXEX()].CycleTime) * 1.0E-7;
+
+fbPID(fSetpointValue := fSetpoint, fActualValue := fLevel,
+      fCtrlCycleTime := fCycle, fKp := fKp, fTn := fTn,
+      fTv := 0.0, fTd := 0.0, bReset := FALSE);
+fValve := LIMIT(0.0, fbPID.fCtrlOutput, 100.0);
+
+// The tank: the valve fills it, the outflow empties it.
+fLevel := LIMIT(0.0, fLevel + (fValve - fOutflow) * fCycle * 0.5, 100.0);]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

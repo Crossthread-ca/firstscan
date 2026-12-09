@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
-  <POU Name="FB_Pump" Id="{f1257ca4-0000-4000-8000-000000000018}" SpecialFunc="None">
+  <POU Name="FB_Pump" Id="{f1257ca4-0000-4000-8000-00000000001a}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_Pump IMPLEMENTS I_Device
 VAR_INPUT
     fFlowMax : REAL := 10.0;   // litres per second at full speed
@@ -22,9 +22,9 @@ ELSE
     fFlow := MAX(fFlow - fFlowMax * 0.05, 0.0);
 END_IF]]></ST>
     </Implementation>
-    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-000000000019}">
+    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-00000000001b}">
       <Declaration><![CDATA[PROPERTY Hours : REAL]]></Declaration>
-      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-00000000001a}">
+      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-00000000001c}">
         <Declaration><![CDATA[VAR
 END_VAR
 ]]></Declaration>
@@ -33,7 +33,7 @@ END_VAR
         </Implementation>
       </Get>
     </Property>
-    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000001b}">
+    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000001d}">
       <Declaration><![CDATA[METHOD Switch
 VAR_INPUT
     bOn : BOOL;

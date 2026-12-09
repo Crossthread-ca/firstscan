@@ -1,0 +1,57 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000012}" SpecialFunc="None">
+    <Declaration><![CDATA[// Motion without a drive: the Tc2_MC2 blocks on a simulated axis.
+// The same code moves a real axis in TwinCAT.
+// Watch the position and the velocity in the scope.
+PROGRAM MAIN
+VAR
+    fbAxis    : AXIS_REF;           // the axis, simulated here
+    fbPower   : MC_Power;
+    fbMove    : MC_MoveAbsolute;
+    fbPause   : TON;
+    bEnable   : BOOL := TRUE;       // switch off: the move is refused
+    fTarget   : LREAL := 250.0;     // mm
+    fVelocity : LREAL := 400.0;     // mm/s
+    nStep     : INT;
+    nMoves    : DINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbPower(Axis := fbAxis, Enable := bEnable,
+        Enable_Positive := TRUE, Enable_Negative := TRUE);
+
+// A rising edge of Execute starts the move.
+// Done comes when the axis stands at the target.
+fbMove(Axis := fbAxis, Execute := nStep = 10,
+       Position := fTarget, Velocity := fVelocity,
+       Acceleration := 1500.0, Deceleration := 1500.0);
+fbPause(IN := nStep = 20, PT := T#600MS);
+
+CASE nStep OF
+    0:  // wait until the drive is ready
+        IF fbPower.Status THEN
+            nStep := 10;
+        END_IF
+    10: // moving
+        IF fbMove.Done THEN
+            nMoves := nMoves + 1;
+            nStep := 20;
+        ELSIF fbMove.Error OR fbMove.CommandAborted THEN
+            nStep := 0;             // fbMove.ErrorID says why
+        END_IF
+    20: // a short rest, then back the other way
+        IF fbPause.Q THEN
+            IF fTarget > 0.0 THEN
+                fTarget := 0.0;
+            ELSE
+                fTarget := 250.0;
+            END_IF
+            nStep := 10;
+        END_IF
+END_CASE
+
+fbAxis.ReadStatus();                // refreshes fbAxis.Status]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

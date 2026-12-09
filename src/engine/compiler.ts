@@ -8,6 +8,8 @@ import type {
 } from './ast'
 import { parseFile } from './parser'
 import { PRELUDE, PRELUDE_NAME, TCUNIT, TCUNIT_NAME } from './prelude'
+import { librariesFor } from './libs'
+import { libraryHint } from './libs/catalogue'
 import {
   ELEMENTARY, Ref, T, intRange, isIntLike, isNum, isRealLike, roundHalfAway, sameType, strType, typeName, wrapFor,
   wrap64s, wrap64u,
@@ -29,6 +31,10 @@ export interface Runtime {
   depth: number
   /** PLC clock in milliseconds, constant during one scan. */
   timeMs: number
+  /** The wall clock at PLC time 0, in milliseconds since 1970 (UTC). */
+  epochMs: number
+  /** Local time minus UTC, in minutes. */
+  tzMin: number
   log: (level: 'hint' | 'warn' | 'error', msg: string) => void
 }
 
@@ -86,7 +92,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_ethercat', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -128,13 +134,15 @@ export class Compiler {
   enums: EnumType[] = []
   probes: InlineProbe[] = []
   statics: { store: Obj; vars: VarInfo[] }[] = []
-  R: Runtime = { at: null, pou: '', budget: 0, depth: 0, timeMs: 0, log: () => {} }
+  R: Runtime = { at: null, pou: '', budget: 0, depth: 0, timeMs: 0, epochMs: 0, tzMin: 0, log: () => {} }
   private defaults = new Map<Type, () => any>()
   private copiers = new Map<Type, (dst: any, src: any) => void>()
   private cloners = new Map<Type, (src: any) => any>()
   private building = new Set<Type>()
   /** Number of files that belong to the built-in library (they come first). */
   systemFiles = 0
+  /** Names of the built-in library that the project has replaced with its own. */
+  replaced: string[] = []
 
   // ───────── diagnostics ─────────
   err(loc: Loc, msg: string) { this.diag('error', loc, msg) }
@@ -150,6 +158,8 @@ export class Compiler {
     const system: SourceFile[] = [{ name: PRELUDE_NAME, text: PRELUDE }]
     // the TcUnit stand-in is only needed by projects that contain test suites
     if (files.some(f => /\bfb_testsuite\b/i.test(f.text))) system.push({ name: TCUNIT_NAME, text: TCUNIT })
+    // and the other libraries by the projects that mention one of their names
+    for (const lib of librariesFor(files)) system.push({ name: lib.file, text: lib.text })
     this.files = [...system, ...files]
     this.systemFiles = system.length
     const parsed: { decls: Decl[]; file: number }[] = []
@@ -191,12 +201,13 @@ export class Compiler {
     // a project may use a name the built-in library also uses: the project wins
     if (loc.file >= this.systemFiles) {
       const sys = this.pous.get(name) ?? this.funcs.get(name)
-      if (sys?.system) { this.pous.delete(name); this.funcs.delete(name); this.types.delete(name); return false }
+      if (sys?.system) { this.pous.delete(name); this.funcs.delete(name); this.types.delete(name); this.replaced.push(raw); return false }
       const td = this.typeDecls.get(name)
       if (td && td.file < this.systemFiles) {
         const t = this.types.get(name)
         if (t?.k === 'enum') this.enums = this.enums.filter(e => e !== t)
         this.typeDecls.delete(name); this.types.delete(name)
+        this.replaced.push(raw)
         return false
       }
     }
@@ -320,7 +331,7 @@ export class Compiler {
     const all = [...Object.keys(ELEMENTARY), ...this.types.keys(), ...this.typeDecls.keys()]
     const near = all.map(n => [n, editDistance(n, name)] as const).filter(x => x[1] <= 2).sort((a, b) => a[1] - b[1])[0]
     const hint = near ? ` Did you mean ${this.rawTypeName(near[0])}?` : ''
-    this.err(loc, `Unknown type "${raw}".${hint}`)
+    this.err(loc, `Unknown type "${raw}".${libraryHint(name) || hint}`)
     return T.ERROR
   }
   private rawTypeName(name: string): string {
@@ -415,7 +426,7 @@ export class Compiler {
     itf.state = 1
     for (const b of itf.decl.extends) {
       const base = this.itfs.get(b.name)
-      if (!base) { this.err({ ...b.loc, file: itf.file }, `Unknown interface "${b.name}"`); continue }
+      if (!base) { const home = libraryHint(b.name); this.err({ ...b.loc, file: itf.file }, `Unknown interface "${b.name}"${home && '.' + home}`); continue }
       this.finishItf(base)
       itf.bases.push(base)
       for (const [k, m] of base.methods) itf.methods.set(k, m)
@@ -529,7 +540,7 @@ export class Compiler {
     if (d.extends) {
       const base = this.pous.get(d.extends.name)
       const eloc = { ...d.extends.loc, file: pou.file }
-      if (!base || base.kind !== 'fb') this.err(eloc, `Unknown function block "${d.extends.name}" after EXTENDS`)
+      if (!base || base.kind !== 'fb') { const home = libraryHint(d.extends.name); this.err(eloc, `Unknown function block "${d.extends.name}" after EXTENDS${home && '.' + home}`) }
       else if (pou.kind !== 'fb') this.err(eloc, 'Only a FUNCTION_BLOCK can extend another one')
       else {
         this.finishPou(base)
@@ -543,7 +554,7 @@ export class Compiler {
     }
     for (const i of d.implements) {
       const itf = this.itfs.get(i.name)
-      if (!itf) this.err({ ...i.loc, file: pou.file }, `Unknown interface "${i.name}" after IMPLEMENTS`)
+      if (!itf) { const home = libraryHint(i.name); this.err({ ...i.loc, file: pou.file }, `Unknown interface "${i.name}" after IMPLEMENTS${home && '.' + home}`) }
       else pou.itfs.push(itf)
     }
     const body = this.makeCallable(d.name, d.raw, 'body', pou, [], undefined, pou.file, d.loc, 'public', false)
@@ -1510,7 +1521,7 @@ export class Compiler {
     // a qualified-only global used without its list name gets a pointed message
     for (const g of this.gvls) if (g.byName.has(name)) { this.err(loc, `"${raw}" lives in ${g.raw}, which is marked qualified_only. Write ${g.raw}.${raw}`); return this.bad() }
     for (const en of this.enums) if (en.members.has(name)) { this.err(loc, `"${raw}" is a value of ${en.raw}, which is marked qualified_only. Write ${en.raw}.${raw}`); return this.bad() }
-    this.err(loc, `Unknown name "${raw}".${this.suggest(name, ctx)}`)
+    this.err(loc, `Unknown name "${raw}".${libraryHint(name) || this.suggest(name, ctx)}`)
     return this.bad()
   }
 

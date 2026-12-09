@@ -107,7 +107,8 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       'Content-Type': type,
       'Cache-Control': /[.-][A-Za-z0-9_-]{8}\.\w+$/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache',
       'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'",
+      // blob: is for the 3D view, which unpacks the pictures inside a model file into the page's own memory
+      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: blob:; frame-ancestors 'none'",
     })
     res.end(req.method === 'HEAD' ? undefined : readFileSync(file))
   }

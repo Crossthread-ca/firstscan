@@ -2,12 +2,15 @@
 // Usage: node scripts/e2e-gateway.mjs <url> <admin password> [outDir]   (the gateway must be running)
 import { chromium } from 'playwright-core'
 const [url, password, out = '.'] = process.argv.slice(2)
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined })
+// the flags let a headless browser without a graphics card draw the 3D view
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
 const problems = []
 // the 401 comes from the wrong password this test types on purpose
 page.on('console', m => { if (m.type() === 'error' && !/401/.test(m.text())) problems.push('console: ' + m.text()) })
 page.on('pageerror', e => problems.push('pageerror: ' + e.message))
+const models = []
+page.on('response', r => { if (r.url().endsWith('.glb')) models.push(r.status()) })
 let failed = 0
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? '  ' + extra : ''}`); if (!ok) failed++ }
 const text = sel => page.locator(sel).first().innerText()
@@ -44,6 +47,17 @@ await page.locator('#sp-GVL_HMI\\.fStartLevel').fill('55')
 await page.locator('#sp-GVL_HMI\\.fStartLevel').press('Tab')
 await page.waitForTimeout(700)
 await shot('gw-process')
+// the 3D view: its models arrive, the labels show, and it switches back
+await page.locator('.gw-view-switch .btn', { hasText: '3D' }).click()
+await page.waitForSelector('.gw-3d-label', { timeout: 30000 }).catch(() => {})
+await page.waitForTimeout(1500)
+check('the 3D view shows the station', (await page.locator('.gw-3d canvas').count()) === 1 && (await page.locator('.gw-3d-label').count()) === 6, `${await page.locator('.gw-3d-label').count()} labels`)
+check('the 3D view got its models', models.length >= 5 && models.every(s => s === 200), models.join(' '))
+check('the 3D view shows the level', /V-100 · \d+\.\d %/.test(await text('.gw-3d-label.big')), await text('.gw-3d-label.big'))
+await shot('gw-process-3d')
+await page.locator('.gw-view-switch .btn', { hasText: 'Diagram' }).click()
+await page.waitForTimeout(700)
+check('and switches back to the diagram', (await page.locator('.gw-stage svg').count()) === 1 && (await page.locator('.gw-3d').count()) === 0)
 // trip both pumps: faults, then alarms
 await page.locator('.gw-simbox .btn', { hasText: 'Trip P-101A' }).click()
 await page.locator('.gw-simbox .btn', { hasText: 'Trip P-101B' }).click()

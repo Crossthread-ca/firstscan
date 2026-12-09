@@ -210,10 +210,11 @@ Ideas and bug reports are welcome as issues. See [CONTRIBUTING.md](CONTRIBUTING.
 ## Pictures and models
 
 The picture behind the gateway's sign-in page is an illustration generated with an image model
-(`tools/make_art.py`), not a photograph of a real installation. The pump in the 3D view is a model
-generated with [Meshy](https://www.meshy.ai) from a reference picture made the same way; the rest of
-that scene is built from simple shapes. To use your own pump, replace
-`src/gateway/ui/assets/models/pump.glb` (the folder's README says what the view expects).
+(`tools/make_art.py`), not a photograph of a real installation. The equipment in the 3D view (vessel,
+shutdown valve, pumps, skid, pipe supports) is drawn from generated 3D models, made from reference
+pictures produced the same way; the pipes are drawn by the view itself and laid to wherever the
+equipment's nozzles are. To use your own models, replace the files in
+`src/gateway/ui/assets/models/` (the folder's README says what the view expects of each).
 
 ## Licence
 

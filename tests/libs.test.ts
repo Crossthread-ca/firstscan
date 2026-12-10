@@ -2218,3 +2218,210 @@ describe('files: SysFile on a file system in memory', () => {
     expect(v(plc, 'MAIN.nCycle')).toBeGreaterThan(0)
   })
 })
+
+import { OpcUa } from '../src/engine/libs/opcua'
+
+describe('OPC UA client blocks against a simulated server', () => {
+  const URL = 'opc.tcp://localhost:4840'
+  /** A program that calls one block after the other; each step is "instance(inputs" and what to do when it is done. */
+  const client = (decl: string, steps: [string, string][], before = '') => prog(`step : INT; nErr : UDINT; nFailedAt : INT := -1; hConn, hNode, hMethod : DWORD; info : ST_UASessionConnectInfo; nNs : UINT; id : ST_UANodeID; add : ST_UANodeAdditionalInfo;
+    fbConnect : UA_Connect; fbNs : UA_GetNamespaceIndex; fbNode : UA_NodeGetHandle; fbRead : UA_Read; fbWrite : UA_Write; fbRelease : UA_NodeReleaseHandle; fbDisconnect : UA_Disconnect;
+    ${decl}`, `${before}
+    CASE step OF
+${steps.map(([call, then], i) => {
+    const inst = call.slice(0, call.indexOf('('))
+    return `    ${i}: ${call});
+        IF NOT ${inst}.Busy THEN
+            ${inst}(Execute := FALSE${/ReferenceDescriptions|DataValues/.test(call) ? call.slice(call.indexOf(', ' + (call.includes('ReferenceDescriptions') ? 'ReferenceDescriptions' : 'DataValues'))) : ''});
+            IF ${inst}.Error THEN nErr := ${inst}.ErrorID; nFailedAt := ${i}; step := 99; ELSE ${then} step := step + 1; END_IF
+        END_IF`
+  }).join('\n')}
+    END_CASE`)
+  const CONNECT: [string, string] = [`fbConnect(Execute := TRUE, ServerUrl := '${URL}', SessionConnectInfo := info`, 'hConn := fbConnect.ConnectionHdl;']
+  const NS = (uri: string): [string, string] => [`fbNs(Execute := TRUE, ConnectionHdl := hConn, NamespaceUri := '${uri}'`, 'nNs := fbNs.NamespaceIndex;']
+  const NODE = (name: string): [string, string] => [`fbNode(Execute := id.sIdentifier = '${name}', ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;']
+  const setId = (name: string) => `id.nNamespaceIndex := nNs; id.sIdentifier := '${name}'; id.eIdentifierType := eUAIdentifierType_String;`
+  const plant = () => {
+    const world = new OpcUa()
+    const server = world.server(URL)
+    const ns = server.namespace('urn:plant')
+    server.object(`ns=${ns};s=Tank`)
+    server.variable(`ns=${ns};s=Tank.Level`, 'Double', 42.5, { parent: `ns=${ns};s=Tank` })
+    server.variable(`ns=${ns};s=Tank.Name`, 'String', 'T-100', { parent: `ns=${ns};s=Tank` })
+    server.variable(`ns=${ns};s=Tank.Counts`, 'Int32', [10, 20, 30, 40, 50], { parent: `ns=${ns};s=Tank` })
+    server.variable(`ns=${ns};s=Tank.Serial`, 'UInt16', 7, { parent: `ns=${ns};s=Tank`, writable: false })
+    server.method(`ns=${ns};s=Tank`, `ns=${ns};s=Tank.Fill`, ['Int16', 'Int32'], ['Int32', 'Int16'], ([a, b]) => [a + b, a * 2])
+    return { world, server, ns }
+  }
+  const start = (src: string, world: OpcUa) => { const plc = new Plc([{ name: 'MAIN.st', text: src }], { ...OPTS, opcua: world }); expect(errors(plc)).toEqual([]); return plc }
+  const until = (plc: Plc, max = 400) => { for (let i = 0; i < max; i++) { plc.scan(); const s = v(plc, 'MAIN.step'); if (s === 99 || plc.fault) break } return plc }
+
+  it('connects, finds a namespace and a node, reads and writes', () => {
+    const { world, server, ns } = plant()
+    const plc = until(start(client(`fLevel : LREAL; sName : STRING(20); nRead : UDINT; fNew : LREAL := 61.25; sNew : STRING(20) := 'T-200'; nIndex : UINT; bEnd : BOOL;`, [
+      CONNECT, NS('urn:plant'),
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl; nIndex := nNs;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(fLevel), cbData := SIZEOF(fLevel)`, 'nRead := fbRead.cbData_R;'],
+      [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(fNew), cbData := SIZEOF(fNew)`, ''],
+      [`fbRelease(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode`, `id.sIdentifier := 'Tank.Name';`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(sName), cbData := SIZEOF(sName)`, ''],
+      [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(sNew), cbData := INT_TO_UDINT(LEN(sNew)) + 1`, ''],
+      [`fbDisconnect(Execute := TRUE, ConnectionHdl := hConn`, 'bEnd := TRUE; step := 98;'],
+    ], `IF step = 2 AND id.sIdentifier = '' THEN ${setId('Tank.Level')} END_IF`), world))
+    expect([v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')]).toEqual([-1, 0])
+    expect([v(plc, 'MAIN.nIndex'), v(plc, 'MAIN.fLevel'), v(plc, 'MAIN.nRead'), v(plc, 'MAIN.sName'), v(plc, 'MAIN.bEnd')]).toEqual([ns, 42.5, 8, 'T-100', true])
+    expect([server.value(`ns=${ns};s=Tank.Level`), server.value(`ns=${ns};s=Tank.Name`)]).toEqual([61.25, 'T-200'])
+    expect(v(plc, 'MAIN.hConn')).toBeGreaterThan(0)
+  })
+
+  it('says why a connection, a namespace, a node, a read or a write does not work', () => {
+    const { world, server } = plant()
+    const run1 = (steps: [string, string][], before = '', prep?: () => void) => { prep?.(); const plc = until(start(client('n : INT; nSmall : INT; nBig : ARRAY[0..9] OF DINT;', steps, before), world)); return [v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')] }
+    expect(run1([[`fbConnect(Execute := TRUE, ServerUrl := 'opc.tcp://nowhere:4840', SessionConnectInfo := info`, '']])).toEqual([0, 0xe4dd0110])
+    expect(run1([CONNECT, NS('urn:unknown')])).toEqual([1, 0xe4dd0109])
+    const node = (name: string, kind = 'eUAIdentifierType_String') => `IF step = 2 THEN id.nNamespaceIndex := nNs; id.sIdentifier := '${name}'; id.eIdentifierType := ${kind}; END_IF`
+    const get: [string, string] = [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;']
+    expect(run1([CONNECT, NS('urn:plant'), get], node('Tank.Nothing'))).toEqual([2, 0xe4dd0113])
+    expect(run1([CONNECT, NS('urn:plant'), get], node('Tank.Level', '0'))).toEqual([2, 0xe4dd0114])
+    // a value that does not fit into the variable given, a handle that is not one, a node that cannot be written
+    expect(run1([CONNECT, NS('urn:plant'), get, [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(nSmall), cbData := SIZEOF(nSmall)`, '']], node('Tank.Level'))).toEqual([3, 0x705])
+    expect(run1([CONNECT, [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := 4711, stNodeAddInfo := add, pVariable := ADR(nSmall), cbData := SIZEOF(nSmall)`, '']])).toEqual([1, 0xe4dd0116])
+    expect(run1([[`fbRead(Execute := TRUE, ConnectionHdl := 4711, NodeHdl := 1, stNodeAddInfo := add, pVariable := ADR(nSmall), cbData := SIZEOF(nSmall)`, '']])).toEqual([0, 0xe4dd0112])
+    expect(run1([CONNECT, NS('urn:plant'), get, [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(nSmall), cbData := SIZEOF(nSmall)`, '']], node('Tank.Serial'))).toEqual([3, 0xe4dd0118])
+    expect(run1([CONNECT, NS('urn:plant'), get, [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(nSmall), cbData := SIZEOF(nSmall)`, '']], node('Tank.Level'))).toEqual([3, 0xe4dd0106])
+    // a server that wants a name and a password, and one that wants a secured session
+    expect(run1([CONNECT], '', () => { server.users.set('operator', 'test-only') })).toEqual([0, 0xe4dd0101])
+    expect(run1([CONNECT], `info.stUserIdentTokenType.eUserIdentTokenType := eUAUITT_Username; info.stUserIdentTokenType.sTokenParam1 := 'operator'; info.stUserIdentTokenType.sTokenParam2 := 'test-only';`)).toEqual([-1, 0])
+    server.users.clear(); server.requireSecurity = true
+    expect(run1([CONNECT], 'info.eSecurityMode := eUASecurityMsgMode_None;')).toEqual([0, 0xe4dd0102])
+    expect(run1([CONNECT], 'info.eSecurityMode := eUASecurityMsgMode_Sign_Encrypt; info.eSecurityPolicyUri := eUASecurityPolicy_Basic256Sha256;')).toEqual([-1, 0])
+    server.running = false
+    expect(run1([CONNECT])).toEqual([0, 0xe4dd0110])
+  })
+
+  it('reads and writes a part of an array, and several nodes in one go', () => {
+    const { world, server, ns } = plant()
+    const plc = until(start(client(`aPart : ARRAY[0..2] OF DINT; aNew : ARRAY[0..1] OF DINT := [-1, -2]; nRead : UDINT;
+      fbHandles : UA_NodeGetHandleList; fbList : UA_ReadList; fbFree : UA_NodeReleaseHandleList; ids : ARRAY[1..nMaxNodeIDsInList] OF ST_UANodeID; hdls : ARRAY[1..nMaxNodeIDsInList] OF DWORD;
+      adds : ARRAY[1..nMaxNodeIDsInList] OF ST_UANodeAdditionalInfo; sizes : ARRAY[1..nMaxNodeIDsInList] OF UDINT; data : ST_List; nListRead : UDINT; nNodeErr3 : UDINT;`, [
+      CONNECT, NS('urn:plant'),
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl; add.nIndexRangeCount := 1; add.stIndexRange[1].nStartIndex := 1; add.stIndexRange[1].nEndIndex := 3;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(aPart), cbData := SIZEOF(aPart)`, 'nRead := fbRead.cbData_R; add.stIndexRange[1].nStartIndex := 3; add.stIndexRange[1].nEndIndex := 4;'],
+      [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(aNew), cbData := SIZEOF(aNew)`, `ids[1] := id; ids[1].sIdentifier := 'Tank.Level'; ids[2] := id; ids[2].sIdentifier := 'Tank.Serial'; ids[3] := id; ids[3].sIdentifier := 'Tank.Gone';`],
+      [`fbHandles(Execute := TRUE, ConnectionHdl := hConn, NodeIDCount := 3, NodeIDs := ids`, 'hdls := fbHandles.NodeHdls; nNodeErr3 := fbHandles.NodeErrorIDs[3]; sizes[1] := SIZEOF(data.fLevel); sizes[2] := SIZEOF(data.nSerial);'],
+      [`fbList(Execute := TRUE, ConnectionHdl := hConn, NodeHdlCount := 2, NodeHdls := hdls, stNodeAddInfo := adds, pVariable := ADR(data), cbData := sizes, cbDataTotal := SIZEOF(data)`, 'nListRead := fbList.cbData_R;'],
+      [`fbFree(Execute := TRUE, ConnectionHdl := hConn, NodeHdlCount := 2, NodeHdls := hdls`, 'step := 98;'],
+    ], `IF step = 2 AND id.sIdentifier = '' THEN ${setId('Tank.Counts')} END_IF`) + `
+{attribute 'pack_mode' := '1'}
+TYPE ST_List : STRUCT info : ARRAY[1..2] OF ST_UAReadListReturnInfo; fLevel : LREAL; nSerial : UINT; END_STRUCT END_TYPE`, world))
+    expect([v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')]).toEqual([-1, 0])
+    expect([v(plc, 'MAIN.aPart'), v(plc, 'MAIN.nRead'), server.value(`ns=${ns};s=Tank.Counts`)]).toEqual([[20, 30, 40], 12, [10, 20, 30, -1, -2]])
+    expect([v(plc, 'MAIN.nNodeErr3'), v(plc, 'MAIN.data.fLevel'), v(plc, 'MAIN.data.nSerial'), v(plc, 'MAIN.nListRead'), v(plc, 'MAIN.data.info[1].cbData_R'), v(plc, 'MAIN.data.info[2].nErrorID')]).toEqual([0xe4dd0113, 42.5, 7, 42, 8, 0])
+  })
+
+  it('calls a method, the way the sample of the manual lays out its values', () => {
+    const { world } = plant()
+    const plc = until(start(client(`fbGet : UA_MethodGetHandle; fbCall : UA_MethodCall; fbFree : UA_MethodReleaseHandle; idObject, idMethod : ST_UANodeID;
+      inInfo : ARRAY[1..2] OF ST_UAMethodArgInfo; inData : ARRAY[1..6] OF BYTE; outInfo : ARRAY[1..2] OF ST_UAMethodArgInfo; outAll : ST_Out; n1 : INT := 21; n2 : DINT := 42; nBytes : UDINT;`, [
+      CONNECT, NS('urn:plant'),
+      [`fbGet(Execute := TRUE, ConnectionHdl := hConn, ObjectNodeID := idObject, MethodNodeID := idMethod`, 'hMethod := fbGet.MethodHdl;'],
+      [`fbCall(Execute := TRUE, ConnectionHdl := hConn, MethodHdl := hMethod, nNumberOfInputArguments := 2, pInputArgInfo := ADR(inInfo), cbInputArgInfo := SIZEOF(inInfo),
+          pInputArgData := ADR(inData), cbInputArgData := SIZEOF(inData), pInputWriteData := 0, cbInputWriteData := 0, nNumberOfOutputArguments := 2, pOutputArgInfo := ADR(outInfo),
+          cbOutputArgInfo := SIZEOF(outInfo), pOutputArgInfoAndData := ADR(outAll), cbOutputArgInfoAndData := SIZEOF(outAll)`, 'nBytes := fbCall.cbRead_R;'],
+      [`fbFree(Execute := TRUE, ConnectionHdl := hConn, MethodHdl := hMethod`, 'step := 98;'],
+    ], `IF step = 2 AND idObject.sIdentifier = '' THEN
+        idObject.nNamespaceIndex := nNs; idObject.sIdentifier := 'Tank'; idObject.eIdentifierType := eUAIdentifierType_String;
+        idMethod := idObject; idMethod.sIdentifier := 'Tank.Fill';
+        inInfo[1].DataType := eUAType_Int16; inInfo[1].ValueRank := -1; inInfo[1].nLenData := SIZEOF(n1);
+        inInfo[2].DataType := eUAType_Int32; inInfo[2].ValueRank := -1; inInfo[2].nLenData := SIZEOF(n2);
+        MEMCPY(ADR(inData), ADR(n1), SIZEOF(n1)); MEMCPY(ADR(inData) + SIZEOF(n1), ADR(n2), SIZEOF(n2));
+        outInfo[1].nLenData := SIZEOF(outAll.out1); outInfo[2].nLenData := SIZEOF(outAll.out2);
+      END_IF`) + `
+{attribute 'pack_mode' := '1'}
+TYPE ST_Out : STRUCT nCount : UDINT; nReserved : ARRAY[1..4] OF BYTE; info : ARRAY[1..2] OF ST_UAMethodArgInfo; out1 : DINT; out2 : INT; END_STRUCT END_TYPE`, world))
+    expect([v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')]).toEqual([-1, 0])
+    expect([v(plc, 'MAIN.outAll.nCount'), v(plc, 'MAIN.outAll.out1'), v(plc, 'MAIN.outAll.out2'), v(plc, 'MAIN.outAll.info[1].DataType'), v(plc, 'MAIN.outAll.info[2].nLenData'), v(plc, 'MAIN.nBytes')]).toEqual([2, 63, 42, 6, 2, 62])
+  })
+
+  it('browses, asks for the state of the connection, and hands values to the history', () => {
+    const { world, server, ns } = plant()
+    const plc = until(start(client(`fbBrowse : UA_Browse; desc : ST_UABrowseDescription; refs : ARRAY[1..3] OF ST_UAReferenceDescription; nFound, nMore, nFound2 : UDINT; sFirst, sFourth : STRING; eFirst : E_UANodeClassMask;
+      fbStatus : UA_ConnectGetStatus; eConn : E_UAConnectionStatus; eServer : E_UAServerState; nLevel : BYTE;
+      fbHistory : UA_HistoryUpdate; values : ARRAY[1..3] OF UAHADataValue(ValueSize := SIZEOF(LREAL)); errs : ARRAY[1..3] OF DWORD; f : LREAL; i : INT; nErr2 : DWORD;`, [
+      CONNECT, NS('urn:plant'),
+      [`fbBrowse(Execute := TRUE, ConnectionHdl := hConn, BrowseDescription := desc, ContinuationPointIn := 0, ReferenceDescriptions := refs`, 'nFound := fbBrowse.cbBrowseResultCount; nMore := fbBrowse.ContinuationPointOut; sFirst := refs[1].stNodeId.stNodeID.sIdentifier; eFirst := refs[1].eNodeClass;'],
+      [`fbBrowse(Execute := TRUE, ConnectionHdl := hConn, BrowseDescription := desc, ContinuationPointIn := nMore, ReferenceDescriptions := refs`, 'nFound2 := fbBrowse.cbBrowseResultCount; sFourth := refs[1].stBrowseName;'],
+      [`fbStatus(Execute := TRUE, ConnectionHdl := hConn, GetServiceLevel := TRUE`, 'eConn := fbStatus.ConnectionStatus; eServer := fbStatus.ServerState; nLevel := fbStatus.ServiceLevel;'],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := desc.stStartingNodeId`, 'hNode := fbNode.NodeHdl;'],
+      [`fbHistory(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, PerformInsert := TRUE, PerformReplace := FALSE, DataValueCount := 3, DataValues := values, ValueErrorIDs := errs`, 'nErr2 := errs[2]; step := 98;'],
+    ], `IF step = 2 AND desc.stStartingNodeId.sIdentifier = '' THEN
+        desc.stStartingNodeId.nNamespaceIndex := nNs; desc.stStartingNodeId.sIdentifier := 'Tank'; desc.stStartingNodeId.eIdentifierType := eUAIdentifierType_String;
+        desc.eNodeClass := eUANCM_Variable;
+        FOR i := 1 TO 3 DO
+          f := INT_TO_LREAL(i) * 1.5; values[i].Value := ADR(f); values[i].StatusCode := UAHAUpdateStatusCode.HistorianRaw;
+          values[i].SourceTimeStamp := 1000 + INT_TO_ULINT(MIN(i, 2));
+        END_FOR
+      END_IF`), world))
+    expect([v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')]).toEqual([-1, 0])
+    // four variables under Tank: three fit, and the fourth comes with the continuation point
+    expect([v(plc, 'MAIN.nFound'), v(plc, 'MAIN.nMore'), v(plc, 'MAIN.sFirst'), v(plc, 'MAIN.eFirst'), v(plc, 'MAIN.nFound2'), v(plc, 'MAIN.sFourth')]).toEqual([3, 3, 'Tank.Level', 2, 1, 'Serial'])
+    expect([v(plc, 'MAIN.eConn'), v(plc, 'MAIN.eServer'), v(plc, 'MAIN.nLevel')]).toEqual([0, 0, 255])
+    // the third value has the time of the second: an insert refuses it
+    const kept = server.history.get(`ns=${ns};s=Tank`)!
+    expect(kept.map(k => [new DataView(Uint8Array.from(k.value).buffer).getFloat64(0, true), k.sourceTime])).toEqual([[1.5, 1001], [3, 1002]])
+    expect([v(plc, 'MAIN.nErr2'), v(plc, 'MAIN.errs[3]')]).toEqual([0, 0xe4dd0001])
+  })
+
+  it('makes another PLC a server: its published variables are the nodes', () => {
+    const world = new OpcUa()
+    const station = new Plc([{ name: 'MAIN.st', text: `TYPE ST_Pump : STRUCT bRun : BOOL; nSpeed : INT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR
+  {attribute 'OPC.UA.DA' := '1'}
+  nCounter : DINT;
+  {attribute 'OPC.UA.DA' := '1'}
+  fSetpoint : LREAL := 12.5;
+  {attribute 'OPC.UA.DA' := '1'}
+  stPump : ST_Pump := (nSpeed := 300);
+  {attribute 'OPC.UA.DA' := '1'}
+  aTemps : ARRAY[0..3] OF REAL := [1.0, 2.0, 3.0, 4.0];
+  nPrivate : INT := 99;
+END_VAR
+nCounter := nCounter + 1;
+END_PROGRAM` }], OPTS)
+    expect(errors(station)).toEqual([])
+    world.server(URL).expose(station)
+    const plc = start(client(`nCount : DINT; fNew : LREAL := 77.0; pump : ST_Pump; nSpeed : INT; aTemps : ARRAY[0..3] OF REAL; nPrivate : INT; names : ARRAY[0..4] OF STRING(40) := ['MAIN.nCounter', 'MAIN.fSetpoint', 'MAIN.stPump', 'MAIN.stPump.nSpeed', 'MAIN.aTemps']; k : INT;`, [
+      CONNECT, NS('urn:BeckhoffAutomation:Ua:PLC1'),
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(nCount), cbData := SIZEOF(nCount)`, `k := 1; id.sIdentifier := names[k];`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbWrite(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(fNew), cbData := SIZEOF(fNew)`, `k := 2; id.sIdentifier := names[k];`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(pump), cbData := SIZEOF(pump)`, `k := 3; id.sIdentifier := names[k];`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(nSpeed), cbData := SIZEOF(nSpeed)`, `k := 4; id.sIdentifier := names[k];`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'hNode := fbNode.NodeHdl;'],
+      [`fbRead(Execute := TRUE, ConnectionHdl := hConn, NodeHdl := hNode, stNodeAddInfo := add, pVariable := ADR(aTemps), cbData := SIZEOF(aTemps)`, `id.sIdentifier := 'MAIN.nPrivate';`],
+      [`fbNode(Execute := TRUE, ConnectionHdl := hConn, NodeID := id`, 'step := 98;'],
+    ], `IF step = 2 AND id.sIdentifier = '' THEN id.nNamespaceIndex := nNs; id.sIdentifier := names[0]; id.eIdentifierType := eUAIdentifierType_String; END_IF`) + '\nTYPE ST_Pump : STRUCT bRun : BOOL; nSpeed : INT; END_STRUCT END_TYPE', world)
+    for (let i = 0; i < 60; i++) { station.scan(); plc.scan() }
+    // the last step asks for a variable that is not published
+    expect([v(plc, 'MAIN.nFailedAt'), v(plc, 'MAIN.nErr')]).toEqual([12, 0xe4dd0113])
+    expect(v(plc, 'MAIN.nCount')).toBeGreaterThan(0)
+    expect([v(station, 'MAIN.fSetpoint'), v(plc, 'MAIN.pump.nSpeed'), v(plc, 'MAIN.nSpeed'), v(plc, 'MAIN.aTemps')]).toEqual([77, 300, 300, [1, 2, 3, 4]])
+  })
+
+  it('ends its sessions when the PLC is reset, and keeps the servers', () => {
+    const { world, server, ns } = plant()
+    const plc = until(start(client('', [CONNECT, [`fbDisconnect(Execute := FALSE, ConnectionHdl := hConn`, 'step := 98;']]), world), 6)
+    const first = v(plc, 'MAIN.hConn')
+    expect(first).toBeGreaterThan(0)
+    plc.reset()
+    const again = until(start(client('fbStatus : UA_ConnectGetStatus;', [[`fbStatus(Execute := TRUE, ConnectionHdl := ${first}, GetServiceLevel := FALSE`, '']]), world))
+    expect(v(again, 'MAIN.nErr')).toBe(0xe4dd0112)
+    expect(server.value(`ns=${ns};s=Tank.Level`)).toBe(42.5)
+    expect(plc.opcua).toBe(world)
+  })
+})

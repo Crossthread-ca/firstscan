@@ -198,16 +198,19 @@ or add them to a TwinCAT project with *Add > Existing Item*.
   preparation steps, `F_CallTestController`
 - Files: the `SysFile` functions on a file system in memory that the code around the PLC can read
   and fill
+- OPC UA: the sixteen client blocks of Tc3_PLCopen_OpcUa (connect, read, write, lists, method calls,
+  browse, history) against simulated servers, which can be made in code or be another simulated PLC
 - The types that terminals and devices generate, read from the TwinCAT project's I/O configuration
 
 Not supported yet:
 
 - Ladder, function block diagram, SFC and CFC (such objects are read, their bodies left empty)
 - A `UNION` that overlays its members (they are kept separate), turning a number into a pointer
-- Real connections: the MQTT broker, the network of the socket blocks, the EtherCAT bus and the event
-  logger are simulated inside the PLC. With TLS nothing is encrypted and no certificate is read
-- The controller toolbox, most of the drive library, building automation, Modbus, OPC UA, the file
-  blocks of Tc2_System (`FB_FileOpen` …) and the ADS blocks. The message for an unknown block says
+- Real connections: the MQTT broker, the network of the socket blocks, the EtherCAT bus, the event
+  logger and the OPC UA servers are simulated inside the PLC. With TLS and OPC UA security nothing
+  is encrypted and no certificate is read
+- The controller toolbox, most of the drive library, building automation, Modbus, OPC UA
+  subscriptions, the file blocks of Tc2_System (`FB_FileOpen` …) and the ADS blocks. The message for an unknown block says
   which library it belongs to
 - In motion: coupling and cams, jerk-limited and blended moves, following error. The torque block
   moves the axis and controls no torque; an NC parameter the simulated axis does not have reads as 0
@@ -215,12 +218,13 @@ Not supported yet:
 - 64-bit whole numbers are exact only up to 2^53
 
 Measured against real code: ten public repositories (Beckhoff's samples, TcUnit, TcOpen) hold 97 PLC
-projects. 90 of them compile without an error. 83 of those have a program; 82 run 300 cycles without
+projects. 91 of them compile without an error. 84 of those have a program; 83 run 300 cycles without
 a fault, and one stops (see TcUnit below). Among them are Beckhoff's samples for JSON and XML, MQTT 3
-and 5, TCP/IP with and without TLS, the event logger, the power measurement terminals and the test
-framework, compiled as they are. Those that come in pairs were run against each other: the TCP
-client and server exchange their messages, the MQTT 5 request gets its response, the event listener
-hears what the publisher sends. 41 of the 43 projects that build on library projects in their
+and 5, TCP/IP with and without TLS, the event logger, the OPC UA client, the power measurement
+terminals and the test framework, compiled as they are. Those that come in pairs were run against
+each other: the TCP client and server exchange their messages, the MQTT 5 request gets its response,
+the event listener hears what the publisher sends. The twelve programs of the OPC UA client sample
+all run to their end against a simulated server. 41 of the 43 projects that build on library projects in their
 repository compile, most of them on the TcOpen framework.
 
 TcUnit itself compiles, and so does its verification project, which then runs on the real TcUnit
@@ -229,10 +233,10 @@ come out as expected; the other seven hold 64-bit values above 2^53. One test of
 TcUnit write one byte past a ten-byte buffer. FirstScan stops there with a fault, so the comparison
 was made with that one test left out.
 
-The seven projects that do not compile: two for building automation (TF8040, about 6,200 errors),
-the OPC UA client sample, an event logger sample whose event class comes with TwinCAT and is not in
-the repository, and three TcOpen projects that are broken as published (two call a method on a type,
-one has an unfinished statement). `scripts/corpus-compile.ts` repeats the measurement.
+The six projects that do not compile: two for building automation (TF8040, about 6,200 errors), an
+event logger sample whose event class comes with TwinCAT and is not in the repository, and three
+TcOpen projects that are broken as published (two call a method on a type, one has an unfinished
+statement). `scripts/corpus-compile.ts` repeats the measurement.
 
 Two deliberate differences from a real controller:
 

@@ -32,6 +32,8 @@ export interface StructType {
   decl: TypeDecl; file: number; done: boolean
   /** The structure it EXTENDS. */
   base?: StructType
+  /** {attribute 'pack_mode' := '1'}: no member is aligned to more than this many bytes. */
+  pack?: number
 }
 export interface EnumType {
   k: 'enum'; name: string; raw: string; base: IntType
@@ -432,8 +434,9 @@ export function sizeOf(t: Type): number {
     case 'array': return t.size * sizeOf(t.elem)
     case 'struct': {
       let off = 0, maxAlign = 1
+      const pack = t.pack ?? 8
       for (const f of t.fields) {
-        const sz = sizeOf(f.type), al = alignOf(f.type)
+        const sz = sizeOf(f.type), al = Math.min(pack, alignOf(f.type))
         maxAlign = Math.max(maxAlign, al)
         if (t.union) off = Math.max(off, sz)
         else { off = Math.ceil(off / al) * al + sz }
@@ -456,7 +459,7 @@ export function sizeOf(t: Type): number {
 export function alignOf(t: Type): number {
   switch (t.k) {
     case 'array': return alignOf(t.elem)
-    case 'struct': return Math.max(1, ...t.fields.map(f => alignOf(f.type)))
+    case 'struct': return Math.min(t.pack ?? 8, Math.max(1, ...t.fields.map(f => alignOf(f.type))))
     case 'string': return t.wide ? 2 : 1
     case 'fb': return 8
     default: return Math.min(8, sizeOf(t) || 1)

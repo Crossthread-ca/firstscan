@@ -10,6 +10,7 @@ import { TCPIP_LIB } from './tcpip'
 import { XML_LIB } from './xml'
 import { ETHERCAT_LIB } from './ethercat'
 import { EVENT_LIB } from './eventlogger'
+import { OPCUA_LIB } from './opcua'
 import { SYSFILE_LIB } from './sysfile'
 import { TESTFW_LIB } from './testframework'
 import { UTILITIES } from './utilities'
@@ -58,7 +59,9 @@ const testfw = library('(Tc3_PlcTestFramework)', ['Tc3_PlcTestFramework'], TESTF
 
 const sysfile = library('(SysFile)', ['SysFile', 'SysTypes', 'CmpErrors'], SYSFILE_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events, testfw, sysfile]
+const opcua = library('(Tc3_PLCopen_OpcUa)', ['Tc3_PLCopen_OpcUa'], OPCUA_LIB)
+
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events, testfw, sysfile, opcua]
 
 const preludeNames = new Set(declared(PRELUDE).keys())
 

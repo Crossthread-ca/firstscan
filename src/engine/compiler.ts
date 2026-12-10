@@ -108,7 +108,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_plctestframework', 'sysfile', 'sysdir', 'systypes', 'cmperrors', 'twincat_systeminfovarlist', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_plctestframework', 'tc3_plcopen_opcua', 'sysfile', 'sysdir', 'systypes', 'cmperrors', 'twincat_systeminfovarlist', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -365,7 +365,10 @@ export class Compiler {
     this.declare(d.name, file)
     this.typeDecls.set(key, { decl: d, file })
     if (d.def.k === 'struct') {
-      this.types.set(key, { k: 'struct', name: key, raw: d.raw, fields: [], byName: new Map(), union: d.def.union, decl: d, file, done: false })
+      const packed = d.attrs.map(a => /'pack_mode'\s*:=\s*'(\d+)'/i.exec(a)).find(Boolean)
+      // pack_mode 0 and 1 both mean: no gaps
+      const pack = packed ? ([2, 4, 8].includes(+packed[1]) ? +packed[1] : 1) : undefined
+      this.types.set(key, { k: 'struct', name: key, raw: d.raw, fields: [], byName: new Map(), union: d.def.union, decl: d, file, done: false, pack })
     } else if (d.def.k === 'enum') {
       const e: EnumType = {
         k: 'enum', name: key, raw: d.raw, base: T.INT, members: new Map(), byValue: new Map(), def: 0,

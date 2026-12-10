@@ -36,7 +36,7 @@ function offsets(t: Type): { type: Type; key: string; at: number }[] {
   if (t.k === 'struct') {
     let o = 0
     for (const f of t.fields) {
-      const al = alignOf(f.type)
+      const al = Math.min(t.pack ?? 8, alignOf(f.type))
       if (t.union) { out.push({ type: f.type, key: f.name, at: 0 }); continue }
       o = Math.ceil(o / al) * al
       out.push({ type: f.type, key: f.name, at: o })

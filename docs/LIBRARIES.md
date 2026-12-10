@@ -331,6 +331,59 @@ How it differs from the original:
 Not there: the remote event logger, cause and remedy texts, translations, the `AdsErr` conversions,
 and the system's own event classes (`TC_EVENTS.Win32EventClass` unless the project file defines it).
 
+## Tc3_PLCopen_OpcUa: the OPC UA client against simulated servers
+
+`UA_Connect`, `UA_Disconnect`, `UA_ConnectGetStatus`, `UA_GetNamespaceIndex`, `UA_NodeGetHandle`,
+`UA_NodeGetHandleList`, `UA_NodeReleaseHandle`, `UA_NodeReleaseHandleList`, `UA_Read`, `UA_ReadList`,
+`UA_Write`, `UA_MethodGetHandle`, `UA_MethodCall`, `UA_MethodReleaseHandle`, `UA_Browse`,
+`UA_HistoryUpdate`, `UAHADataValue`, with the enumerations and structures of the library
+(`ST_UASessionConnectInfo`, `ST_UANodeID`, `ST_UANodeAdditionalInfo`, `ST_UAIndexRange`,
+`ST_UAMethodArgInfo`, `ST_UABrowseDescription`, `ST_UAReferenceDescription` …) and its error
+numbers (`16#E4DD0110` server not found, `16#E4DD0113` node unknown …).
+
+No connection leaves the computer. A server exists because the code around the PLC made one:
+
+```ts
+const server = plc.opcua.server('opc.tcp://localhost:4840')
+const ns = server.namespace('urn:my:plant')
+server.variable(`ns=${ns};s=Tank.Level`, 'Double', 42.5)
+server.variable(`ns=${ns};s=Tank.Counts`, 'Int32', [10, 20, 30])
+server.method(`ns=${ns};s=Tank`, `ns=${ns};s=Tank.Fill`, ['Int16'], ['Int32'], ([n]) => [n * 2])
+server.value(`ns=${ns};s=Tank.Level`)            // what the PLC wrote
+```
+
+or because another simulated PLC is the server, as with TwinCAT's own OPC UA server: its variables
+marked `{attribute 'OPC.UA.DA' := '1'}`, and what is inside them, are nodes named by their path
+(`MAIN.stPump.nSpeed`) in the namespace `urn:BeckhoffAutomation:Ua:PLC1`.
+
+```ts
+const world = new OpcUa()
+world.server('opc.tcp://localhost:4840').expose(stationPlc)
+const client = new Plc(files, { opcua: world })
+```
+
+- A block has its answer on the call after the one that started it. `Done`, `Error` and `ErrorID`
+  stay until the next rising edge of `Execute`.
+- **Values travel as bytes.** A node's value has to fit the variable it is read into, and a write
+  has to have the node's size (a text may be shorter). One index range, for an array with one
+  dimension, is supported.
+- **Method calls** use the memory layout of the manual: the inputs as descriptions and bytes, the
+  outputs as a count, four free bytes, a description for each and then the values without gaps.
+  Declare that structure with `{attribute 'pack_mode' := '1'}`, as Beckhoff's sample does.
+- **Security is a yes or a no.** A server can ask for a user name and password (`server.users`)
+  and can refuse sessions that neither sign nor encrypt (`server.requireSecurity`). Nothing is
+  signed or encrypted, and there are no certificates.
+- **`UA_HistoryUpdate`** puts the values into `server.history`; nothing reads them back over OPC UA.
+- `server.running = false` switches a server off: nobody can connect, and open sessions get errors.
+- Not there: subscriptions, attributes other than the value, methods of an exposed PLC
+  (`TcRpcEnable`), several index ranges.
+- Three things are not in the manual and are FirstScan's reading: the value of `nMaxIndexRange`
+  (3), the number of `eUASecurityPolicy_Basic256Sha256` (5, the sample uses the name), and the
+  members of `ST_UAReadListReturnInfo` (the sample declares it and reads none of them).
+
+Beckhoff's client sample compiles as it is, and each of its twelve programs runs to its end without
+an error against a simulated server that has the nodes the sample asks for.
+
 ## Memory and pointers
 
 A controller has memory with addresses; FirstScan has variables. It lays a variable out in bytes when
@@ -341,6 +394,8 @@ size.
   copied into an array of bytes and back.
 - A pointer can be moved: from element to element of an array (`p + SIZEOF(INT)`, `p[i]`), and byte
   by byte through one string, number or structure (`pByte := ADR(sText) + 3`).
+- `{attribute 'pack_mode' := '1'}` on a structure removes the gaps between its members (2, 4 and 8
+  limit them), as in TwinCAT.
 - A pointer to a structure can be used as a pointer to a structure that lies inside it: the one it
   begins with, or the next of several that lie one after the other (`p + SIZEOF(ST_Unit)`). What is
   written through it lands in that member.
@@ -462,14 +517,14 @@ Unknown type "FB_CTRL_PID". It belongs to Beckhoff's Tc2_ControllerToolbox (TF41
 ```
 
 The larger ones that are missing: the controller toolbox (Tc2_ControllerToolbox), most of the drive
-library (Tc2_MC2_Drive), building automation (TF8040), Modbus, serial communication, OPC UA, and
-the file and ADS blocks of Tc2_System (`FB_FileOpen`, `ADSREAD` …).
+library (Tc2_MC2_Drive), building automation (TF8040), Modbus, serial communication, and the file
+and ADS blocks of Tc2_System (`FB_FileOpen`, `ADSREAD` …).
 
 ## Adding to a library
 
 The libraries are in `src/engine/libs/`. Most of each is Structured Text in a string
 (`utilities.ts`, `mc2.ts`, `json.ts`, `xml.ts`, `mqtt.ts`, `tcpip.ts`, `ethercat.ts`,
-`eventlogger.ts`, `testframework.ts`, `sysfile.ts`), compiled together with a project when
+`eventlogger.ts`, `testframework.ts`, `sysfile.ts`, `opcua.ts`), compiled together with a project when
 the project mentions one of the library's names. What Structured Text cannot do here, such as
 formatting, the calendar, a JSON parser or the simulated broker and network, is TypeScript next to
 it (`natives.ts` and the same files).

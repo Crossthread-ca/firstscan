@@ -13,6 +13,7 @@ import { ETHERCAT_NATIVES } from './libs/ethercat'
 import { EVENT_NATIVES } from './libs/eventlogger'
 import { TESTFW_NATIVES } from './libs/testframework'
 import { SYSFILE_NATIVES } from './libs/sysfile'
+import { OPCUA_NATIVES } from './libs/opcua'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
@@ -443,7 +444,7 @@ const DEFS: Record<string, Def> = {
 }
 DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
 // the native parts of the libraries in ./libs
-Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES, XML_NATIVES, ETHERCAT_NATIVES, EVENT_NATIVES, TESTFW_NATIVES, SYSFILE_NATIVES)
+Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES, XML_NATIVES, ETHERCAT_NATIVES, EVENT_NATIVES, TESTFW_NATIVES, SYSFILE_NATIVES, OPCUA_NATIVES)
 
 // ANY_TO_INT(x) converts from whatever x is
 const CONV_SRC = new Set([...Object.keys(ELEMENTARY), 'any'])

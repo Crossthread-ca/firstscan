@@ -1634,3 +1634,21 @@ TYPE ST_Cell : STRUCT fbInside : FB_Named; n : INT; END_STRUCT END_TYPE
     expect(v(plc, 'MAIN.a')).toBe('Line1.MAIN.fbPump')
   })
 })
+
+describe("{attribute 'pack_mode'}", () => {
+  it('lays a structure out without gaps, or with gaps of at most the given size', () => {
+    const plc = good(`{attribute 'pack_mode' := '1'}
+TYPE ST_Packed : STRUCT b : BYTE; d : DINT; w : INT; l : LREAL; END_STRUCT END_TYPE
+{attribute 'pack_mode' := '2'}
+TYPE ST_Two : STRUCT b : BYTE; d : DINT; l : LREAL; END_STRUCT END_TYPE
+TYPE ST_Natural : STRUCT b : BYTE; d : DINT; w : INT; l : LREAL; END_STRUCT END_TYPE
+TYPE ST_Outer : STRUCT b : BYTE; p : ST_Packed; END_STRUCT END_TYPE
+` + prog('p : ST_Packed; raw : ARRAY[0..14] OF BYTE; back : ST_Packed; s1, s2, s3, s4 : UDINT; b1, b5 : BYTE;', `
+      s1 := SIZEOF(ST_Packed); s2 := SIZEOF(ST_Two); s3 := SIZEOF(ST_Natural); s4 := SIZEOF(ST_Outer);
+      p.b := 16#11; p.d := 16#55443322; p.w := 16#7766; p.l := 1.5;
+      MEMCPY(ADR(raw), ADR(p), SIZEOF(p)); b1 := raw[1]; b5 := raw[5];
+      MEMCPY(ADR(back), ADR(raw), SIZEOF(back));`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.s4'), v(plc, 'MAIN.b1'), v(plc, 'MAIN.b5')]).toEqual([15, 14, 24, 16, 0x22, 0x66])
+    expect([v(plc, 'MAIN.back.d'), v(plc, 'MAIN.back.w'), v(plc, 'MAIN.back.l')]).toEqual([0x55443322, 0x7766, 1.5])
+  })
+})

@@ -18,7 +18,7 @@ const PATTERNS: [RegExp, Home][] = [
   [/^(fb_ec|st_ec|e_ec|f_convslavestatetostring$|f_ecgetlinklasterror)/, { library: 'Tc2_EtherCAT', partly: true }],
   [/^(fb_mb|fb_modbus|modbusrtu|st_mb)/, { library: 'Tc2_ModbusSrv or Tc2_ModbusRTU (TF6250, TF6255, Modbus)' }],
   [/^(seriallinecontrol|sendstring|receivestring|sendbyte$|receivebyte$|senddata$|receivedata$|clearcombuffer$|combuffer$|comserialconfig$|el6in|el6out|kl6)/, { library: 'Tc2_SerialCom (TF6340, serial communication)' }],
-  [/^(ua_|fb_opcua|st_ua|e_ua)/, { library: 'Tc3_PLCopen_OpcUa (TF6100, OPC UA)' }],
+  [/^(ua_|fb_opcua|st_ua|e_ua|uaha)/, { library: 'Tc3_PLCopen_OpcUa (TF6100, OPC UA)', partly: true }],
   [/^(fb_sql|fb_plcdb|fb_nosql|fb_db|t_dbcolumncfg$|st_dbcolumncfg$)/, { library: 'Tc3_Database (TF6420, database server)' }],
   [/^(mc_|axis_ref|st_mc|e_mc|nctoplc_|plctonc_|st_axis|st_gear|st_cam|st_phasing|st_touchprobe|st_superposition)/, { library: 'Tc2_MC2', partly: true }],
   [/^(fb_file|fb_eof$|fb_createdir$|fb_removedir$|ads(read|write|rdwrt|rdstate|wrtctl|rddevinfo)(ex)?$|adslogevent|adsclearevents$|nt_(shutdown|reboot|startprocess|abortshutdown|setlocaltime|settimetortctime)$|fb_pcwatchdog|fb_adsreadwritelist$|fw_|f_cmplibversion$|f_getstructmembersalignment$|f_iecgettaskidx|analyzeexpression|setbit32$|csetbit32$|getbit32$|clearbit32$|drand$|osversion|fb_simpleadslogevent$|fb_readadssymbyname|fb_writeadssymbyname|fb_writebooloncommand)/, { library: 'Tc2_System', partly: true }],

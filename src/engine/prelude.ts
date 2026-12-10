@@ -370,6 +370,15 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+// The same, for an input that takes only some kinds of variable: whole numbers, numbers, bit
+// strings, dates and times, strings.
+TYPE ANY_INT : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_REAL : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_NUM : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_BIT : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_DATE : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_STRING : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+
 // What __VARINFO tells about a variable. The numbers of the memory areas are not in the documentation.
 {attribute 'qualified_only'}
 TYPE MEMORY_AREA : (MEM_GLOBAL, MEM_LOCAL, MEM_MEMORY, MEM_INPUT, MEM_OUTPUT, MEM_RETAIN); END_TYPE

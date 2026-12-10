@@ -137,6 +137,17 @@ function editDistance(a: string, b: string): number {
   return prev[n]
 }
 
+/** The generic input types: which variables each of them takes. */
+const ANY_KINDS: Record<string, { what: string; takes: (t: Type) => boolean }> = {
+  any: { what: 'any variable', takes: () => true },
+  any_int: { what: 'a whole number (SINT to ULINT)', takes: t => t.k === 'int' && !t.bitstr },
+  any_real: { what: 'REAL or LREAL', takes: t => t.k === 'real' },
+  any_num: { what: 'a number', takes: t => t.k === 'real' || (t.k === 'int' && !t.bitstr) },
+  any_bit: { what: 'BYTE, WORD, DWORD or LWORD', takes: t => t.k === 'int' && t.bitstr },
+  any_date: { what: 'a date or a time of day', takes: t => t.k === 'time' && t.name !== 'TIME' && t.name !== 'LTIME' },
+  any_string: { what: 'STRING or WSTRING', takes: t => t.k === 'string' },
+}
+
 export class Compiler {
   diags: Diagnostic[] = []
   files: SourceFile[] = []
@@ -1381,8 +1392,12 @@ export class Compiler {
     const g = v.get
     if (from.k === 'error' || to.k === 'error') return g
     // an input of type ANY takes any variable: where it is, what it is and how big it is
-    if (to.k === 'struct' && to.name === 'any' && to.file < this.systemFiles && from !== to) {
+    if (to.k === 'struct' && to.file < this.systemFiles && from !== to && ANY_KINDS[to.name]) {
       const t = from.k === 'anyint' ? T.DINT : from.k === 'anyreal' ? T.LREAL : from
+      const kind = ANY_KINDS[to.name]
+      // an alias or an enumeration counts as what it stands for
+      const plainT = t.k === 'enum' ? t.base : t
+      if (!kind.takes(plainT)) this.err(loc, `An input of type ${to.raw} takes ${kind.what}, but this is ${typeName(from)}`)
       const cls = typeClass(t), size = sizeOf(t), ref = v.ref
       return fr => ({ pvalue: ref ? ref(fr) : new Ref({ v: g(fr) }, 'v', t), typeclass: cls, disize: size })
     }
@@ -2556,7 +2571,11 @@ export class Compiler {
           if (/ is a local variable of /.test(v.ro)) this.warn({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so what is called can change ${v.ro.replace(/\. From outside.*$/, '')}`)
           else this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is a VAR_IN_OUT, so the variable given to it must be writable. ${v.ro}`)
         }
-        if (!this.bindable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
+        if (!this.bindable(v.t, p.type) && !(v.t.k === 'string' && p.type.k === 'string')) {
+          // a whole number of the same size but the other sign: the same bytes, read differently. Beckhoff's own samples do it
+          if (v.t.k === 'int' && p.type.k === 'int' && v.t.bits === p.type.bits) this.warn({ ...a.value.loc, file: ctx.file }, `"${p.raw}" is ${typeName(p.type)} and is given a variable of type ${typeName(v.t)}. Both have ${v.t.bits} bits, so it works, but a value outside the range they share reads differently on each side`)
+          else this.err({ ...a.value.loc, file: ctx.file }, `"${p.raw}" needs a variable of type ${typeName(p.type)}, but this is ${typeName(v.t)}`)
+        }
         const ref = v.ref
         before.push((fr, dst) => { dst[key] = ref(fr) })
         continue

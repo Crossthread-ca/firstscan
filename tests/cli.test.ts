@@ -192,3 +192,62 @@ describe('library projects next to the project', () => {
     expect(r.text.match(/library Core/g)?.length).toBe(2)
   })
 })
+
+describe('data types the TwinCAT project keeps outside the PLC', () => {
+  const XTI = `<?xml version="1.0"?>
+<TcSmItem><DataTypes>
+  <DataType><Name GUID="{6183495C-7ECB-FF47-A88E-42BA5AE899D3}" AutoDeleteType="true">MDP5001_300_I_1A2B3C4D</Name><BitSize>80</BitSize>
+    <SubItem><Name>MDP5001_300_Status Sync error</Name><Type GUID="{18071995-0000-0000-0000-000000000010}">BIT</Type><BitSize>1</BitSize><BitOffs>0</BitOffs></SubItem>
+    <SubItem><Name>MDP5001_300_Voltage</Name><Type GUID="{18071995-0000-0000-0000-00000000000D}">REAL</Type><BitSize>32</BitSize><BitOffs>16</BitOffs></SubItem>
+    <SubItem><Name>Samples</Name><Type>INT</Type><ArrayInfo><LBound>1</LBound><Elements>3</Elements></ArrayInfo><BitSize>48</BitSize><BitOffs>48</BitOffs></SubItem>
+    <SubItem><Name>Raw</Name><Type>UINTARR2</Type><BitSize>32</BitSize><BitOffs>96</BitOffs></SubItem>
+  </DataType>
+  <DataType><Name GUID="{6183495B-7ECB-FF47-A88E-42BA5AE899D3}">MDP5001_300_1A2B3C4D</Name><BitSize>112</BitSize>
+    <SubItem><Name>MDP5001_300_Input</Name><Type GUID="{6183495C-7ECB-FF47-A88E-42BA5AE899D3}">MDP5001_300_I_1A2B3C4D</Type><BitSize>80</BitSize><BitOffs>0</BitOffs></SubItem>
+    <SubItem><Name>Mode</Name><Type>E_TerminalMode</Type><BitSize>16</BitSize><BitOffs>80</BitOffs></SubItem>
+  </DataType>
+  <DataType><Name GUID="{11111111-7ECB-FF47-A88E-42BA5AE899D3}">E_TerminalMode</Name><BitSize>16</BitSize><BaseType>INT</BaseType>
+    <EnumInfo><Text>Mode_Off</Text><Enum>0</Enum></EnumInfo><EnumInfo><Text>Mode_Measure</Text><Enum>4</Enum></EnumInfo>
+  </DataType>
+  <DataType><Name GUID="{22222222-7ECB-FF47-A88E-42BA5AE899D3}">NotUsedAnywhere</Name><BitSize>8</BitSize><SubItem><Name>x</Name><Type>BYTE</Type></SubItem></DataType>
+  <DataType><Name GUID="{33333333-7ECB-FF47-A88E-42BA5AE899D3}" Namespace="MC">TON</Name><BitSize>8</BitSize><SubItem><Name>x</Name><Type>BYTE</Type></SubItem></DataType>
+</DataTypes></TcSmItem>`
+
+  it('reads the types of terminals from the I/O configuration when the project uses them', () => {
+    const top = mkdtempSync(join(tmpdir(), 'firstscan-io-'))
+    writeFileSync(join(top, 'Machine.tsproj'), '<?xml version="1.0"?>\n<TcSmProject></TcSmProject>\n')
+    mkdirSync(join(top, '_Config', 'IO', 'Device 1 (EtherCAT)'), { recursive: true })
+    writeFileSync(join(top, '_Config', 'IO', 'Device 1 (EtherCAT)', 'Term 2 (EL3xxx).xti'), XTI)
+    project(top, 'Plc', {
+      MAIN: `PROGRAM MAIN
+VAR stTerminal AT %I* : MDP5001_300_1A2B3C4D; fVolts : REAL; bSync : BOOL; nLast : INT; nRaw : UINT; bMeasuring : BOOL; t : TON; END_VAR
+stTerminal.MDP5001_300_Input.Samples[3] := 12;
+fVolts := stTerminal.MDP5001_300_Input.MDP5001_300_Voltage + 1.5;
+bSync := stTerminal.MDP5001_300_Input.MDP5001_300_Status_Sync_error;
+nLast := stTerminal.MDP5001_300_Input.Samples[3];
+nRaw := stTerminal.MDP5001_300_Input.Raw[1];
+stTerminal.Mode := Mode_Measure;
+bMeasuring := stTerminal.Mode = E_TerminalMode.Mode_Measure;
+END_PROGRAM`,
+    })
+    const r = run('run', join(top, 'Plc'), '--time', '100ms', '--watch', 'MAIN.fVolts,MAIN.nLast,MAIN.bMeasuring')
+    expect(r.text).toMatch(/3 data types that the TwinCAT project keeps outside the PLC \(made by terminals and devices\) were read from its I\/O configuration: E_TerminalMode, MDP5001_300_I_1A2B3C4D, MDP5001_300_1A2B3C4D|3 data types that the TwinCAT project keeps outside the PLC \(made by terminals and devices\) were read from its I\/O configuration: MDP5001_300_I_1A2B3C4D, E_TerminalMode, MDP5001_300_1A2B3C4D/)
+    expect(r.code).toBe(0)
+    expect(r.text).toMatch(/MAIN\.fVolts\s+1\.5/)
+    expect(r.text).toMatch(/MAIN\.nLast\s+12/)
+    expect(r.text).toMatch(/MAIN\.bMeasuring\s+TRUE/)
+  })
+
+  it('leaves a type alone that the project declares itself, and says nothing when none is used', () => {
+    const top = mkdtempSync(join(tmpdir(), 'firstscan-io-'))
+    writeFileSync(join(top, 'Machine.tsproj'), XTI)
+    project(top, 'Plc', {
+      E_TerminalMode: `TYPE E_TerminalMode : (Mode_Off := 0, Mode_Own := 9) INT;\nEND_TYPE`,
+      MAIN: `PROGRAM MAIN\nVAR e : E_TerminalMode := Mode_Own; n : INT; END_VAR\nn := e;\nEND_PROGRAM`,
+    })
+    const r = run('run', join(top, 'Plc'), '--time', '50ms', '--watch', 'MAIN.n')
+    expect(r.code).toBe(0)
+    expect(r.text).not.toMatch(/data type/)
+    expect(r.text).toMatch(/MAIN\.n\s+9/)
+  })
+})

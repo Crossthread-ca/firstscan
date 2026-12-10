@@ -245,11 +245,48 @@ export function stepPointer(p: any, bytes: number, fail: Fail): Ref | null {
   return new Ref(array, index + bytes / es, elem)
 }
 
+const sameType = (a: Type, b: Type) => a === b || (a.k === 'struct' && b.k === 'struct' && a.name === b.name && a.file === b.file)
+
+/**
+ * The member that lies `offset` bytes into a variable and has the wanted type: the first structure
+ * inside a larger one, the third of several that lie one after the other. It is the member itself,
+ * so what is written through the pointer lands in it.
+ */
+function inside(base: Ref, offset: number, wanted: Type): Ref | undefined {
+  let o: any = base.o, k: any = base.k, t = base.t
+  for (let depth = 0; t && depth < 64; depth++) {
+    if (offset === 0 && sameType(t, wanted)) return new Ref(o, k, t)
+    const value = o?.[k]
+    if (value === null || typeof value !== 'object') return undefined
+    if (t.k === 'struct') {
+      if (t.union) return undefined
+      const f = offsets(t).find(x => offset >= x.at && offset < x.at + sizeOf(x.type))
+      if (!f) return undefined
+      o = value; k = f.key; t = f.type; offset -= f.at
+    } else if (t.k === 'array' && Array.isArray(value)) {
+      const es = sizeOf(t.elem)
+      const i = Math.floor(offset / es)
+      if (es <= 0 || i >= value.length) return undefined
+      o = value; k = i; t = t.elem; offset -= i * es
+    } else return undefined
+  }
+  return undefined
+}
+
 /** For p^ and p[i]: the place a pointer names, when the pointer is to an array but is used as one to its elements. */
 export function elementRef(p: Ref, wanted: Type, fail: Fail): Ref {
   // a pointer into the middle of a variable reads what the pointer is declared for
   const w = viewOf(p)
-  if (w) return plain(wanted) && p.t !== wanted ? view(w.base, w.offset, wanted, fail) : p
+  if (w) {
+    if (plain(wanted)) return p.t !== wanted ? view(w.base, w.offset, wanted, fail) : p
+    if (wanted.k === 'struct') return inside(w.base, w.offset, wanted) ?? view(w.base, w.offset, wanted, fail)
+    return p
+  }
+  // a pointer to a structure that is used as a pointer to the structure it begins with
+  if (wanted.k === 'struct' && p.t?.k === 'struct' && !sameType(p.t, wanted) && !Array.isArray(p.v)) {
+    const part = inside(p, 0, wanted)
+    if (part) return part
+  }
   if (Array.isArray(p.o) && typeof p.k === 'number') {
     if (p.k < 0 || p.k >= p.o.length) return fail(`The pointer points outside its array: element ${p.k} of ${p.o.length}`)
     return p

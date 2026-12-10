@@ -11,6 +11,7 @@ import { XML_LIB } from './xml'
 import { ETHERCAT_LIB } from './ethercat'
 import { EVENT_LIB } from './eventlogger'
 import { UTILITIES } from './utilities'
+import { PRELUDE } from '../prelude'
 
 export interface Library {
   /** Shown as the file name in messages about the library itself. */
@@ -27,7 +28,7 @@ export interface Library {
 }
 
 /** The names a piece of library source declares: blocks, functions, types, enum members, globals. */
-function declared(text: string): Map<string, string> {
+export function declared(text: string): Map<string, string> {
   const names = new Map<string, string>()
   const add = (n: string) => { if (!n.startsWith('_')) names.set(n.toLowerCase(), n) }
   for (const m of text.matchAll(/^\s*(?:FUNCTION_BLOCK|FUNCTION|TYPE|INTERFACE)\s+([A-Za-z_]\w*)/gim)) add(m[1])
@@ -52,6 +53,14 @@ const ethercat = library('(Tc2_EtherCAT)', ['Tc2_EtherCAT'], ETHERCAT_LIB)
 const events = library('(Tc3_EventLogger)', ['Tc3_EventLogger'], EVENT_LIB)
 
 export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events]
+
+const preludeNames = new Set(declared(PRELUDE).keys())
+
+/** Is this the name of something FirstScan has built in: a standard block or type, or one of a library? */
+export function isBuiltInName(name: string): boolean {
+  const n = name.toLowerCase()
+  return preludeNames.has(n) || LIBRARIES.some(l => l.names.has(n))
+}
 
 /** The libraries a project needs, in the order they have to be compiled. */
 export function librariesFor(files: { text: string }[]): Library[] {

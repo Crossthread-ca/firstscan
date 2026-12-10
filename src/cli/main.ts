@@ -4,6 +4,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { isBuiltInLibrary } from '../engine/compiler'
 import { eventClassesIn, eventClassesSt, type EventClassDef } from '../engine/libs/eventlogger'
+import { neededProjectTypes, projectTypesIn, type ProjectTypeDef } from '../engine/tctypes'
+import { declared, isBuiltInName } from '../engine/libs'
 import { importFiles, type Incoming, type ProjectFile } from '../engine/loader'
 import { Plc } from '../engine/plc'
 import { locate, plcprojInfo, type PlcprojInfo } from '../engine/tcxml'
@@ -157,6 +159,53 @@ function addEventClasses(p: Project) {
   p.notes.push(`${defs.length} event class${defs.length === 1 ? '' : 'es'} of the TwinCAT project ${defs.length === 1 ? 'is' : 'are'} there as TC_EVENTS: ${defs.map(d => d.name).join(', ')}.`)
 }
 
+/** The .xti files of an I/O configuration, at most a few thousand. */
+function xtiFiles(dir: string, out: string[], depth = 0) {
+  if (depth > 8 || out.length > 4000) return
+  let entries: string[]
+  try { entries = readdirSync(dir).sort() } catch { return }
+  for (const e of entries) {
+    const p = join(dir, e)
+    let st
+    try { st = statSync(p) } catch { continue }
+    if (st.isDirectory()) { if (!e.startsWith('.') && e !== 'node_modules') xtiFiles(p, out, depth + 1) }
+    else if (/\.xti$/i.test(e)) out.push(p)
+  }
+}
+
+/**
+ * The types that terminals and devices generated are kept in the TwinCAT project, not in the PLC
+ * project. The ones this project mentions and does not declare are added as a file of their own.
+ */
+function addProjectTypes(p: Project) {
+  if (p.files.some(f => f.name.toLowerCase() === 'tc_types')) return
+  // the folder with the .tsproj: the PLC project's own, or up to two above it
+  let home = ''
+  for (let dir = p.root, i = 0; i < 3 && !home; dir = dirname(dir), i++) {
+    try { if (readdirSync(dir).some(e => /\.tsproj$/i.test(e))) home = dir } catch { /* not readable */ }
+  }
+  if (!home) return
+  const sources: string[] = []
+  try { for (const e of readdirSync(home).sort()) if (/\.tsproj$/i.test(e)) sources.push(join(home, e)) } catch { return }
+  xtiFiles(home, sources)
+  const words = new Set<string>()
+  for (const f of p.files) for (const m of f.text.matchAll(/[A-Za-z_]\w*/g)) words.add(m[0].toLowerCase())
+  const own = new Set<string>()
+  for (const f of p.files) for (const n of declared(f.text).keys()) own.add(n)
+  const defs: ProjectTypeDef[] = []
+  for (const s of sources) {
+    let text: string
+    try { if (statSync(s).size > 64 * 1024 * 1024) continue; text = readFileSync(s, 'utf8') } catch { continue }
+    if (!text.includes('<DataType')) continue
+    for (const d of projectTypesIn(text)) if (!defs.some(x => x.name.toLowerCase() === d.name.toLowerCase())) defs.push(d)
+  }
+  const need = neededProjectTypes(defs, n => words.has(n), n => own.has(n) || isBuiltInName(n))
+  if (!need.length) return
+  p.files.push({ name: 'TC_TYPES', text: need.map(d => d.st).join('\n\n') + '\n', path: '(data types of the TwinCAT project)', readOnly: true })
+  const names = need.map(d => d.name)
+  p.notes.push(`${need.length} data type${need.length === 1 ? '' : 's'} that the TwinCAT project keeps outside the PLC (made by terminals and devices) ${need.length === 1 ? 'was' : 'were'} read from its I/O configuration: ${names.slice(0, 6).join(', ')}${names.length > 6 ? ` and ${names.length - 6} more` : ''}.`)
+}
+
 /** One project per .plcproj found; without one, everything under the path is one project. */
 export function loadProjects(path: string, opts: { libraries?: boolean } = {}): Project[] {
   const abs = resolve(path)
@@ -180,6 +229,7 @@ export function loadProjects(path: string, opts: { libraries?: boolean } = {}): 
     const p: Project = { name: basename(pp).replace(/\.plcproj$/i, ''), root, files: r.files, notes: r.notes, libraries: [], missing: [] }
     addEventClasses(p)
     if (opts.libraries !== false) addLibraries(p, pp, abs)
+    addProjectTypes(p)
     return p
   })
 }

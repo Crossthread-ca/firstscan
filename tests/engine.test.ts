@@ -1519,3 +1519,47 @@ END_STRUCT END_TYPE
     expect([v(plc, 'MAIN.x'), v(plc, 'gEarly')]).toEqual([42, 40])
   })
 })
+
+describe('a pointer to a structure inside a larger one', () => {
+  it('reaches the structures that lie one after the other, and writes into them', () => {
+    const plc = good(`TYPE ST_In : STRUCT State : UINT; END_STRUCT END_TYPE
+TYPE ST_Wc : STRUCT WcState : BOOL; END_STRUCT END_TYPE
+TYPE ST_Unit : STRUCT WcState : ST_Wc; InfoData : ST_In; END_STRUCT END_TYPE
+TYPE ST_Tasks : STRUCT unreferenced : ST_Unit; PlcTask1 : ST_Unit; END_STRUCT END_TYPE
+TYPE ST_Units : STRUCT _default : ST_Tasks; END_STRUCT END_TYPE
+` + prog('all : ST_Units; p, q : POINTER TO ST_Unit; copy : ST_Unit; i, n, seen, after : UINT; bad : BOOL;', `
+      all._default.unreferenced.InfoData.State := 8; all._default.PlcTask1.WcState.WcState := TRUE; all._default.PlcTask1.InfoData.State := 1;
+      p := ADR(all); n := SIZEOF(all) / SIZEOF(ST_Unit);
+      seen := 0; bad := FALSE;
+      FOR i := 0 TO n - 1 DO
+        q := p + i * SIZEOF(ST_Unit);
+        copy := q^;
+        seen := seen + copy.InfoData.State;
+        bad := bad OR q^.WcState.WcState;
+      END_FOR
+      q^.InfoData.State := 100;
+      after := all._default.PlcTask1.InfoData.State;`))
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.seen'), v(plc, 'MAIN.bad'), v(plc, 'MAIN.after')]).toEqual([2, 9, true, 100])
+  })
+})
+
+describe('inputs of type ANY_INT and its relatives', () => {
+  const FNS = `FUNCTION F_Size : DINT\nVAR_INPUT n : ANY_INT; END_VAR\nF_Size := n.diSize;\nEND_FUNCTION
+FUNCTION F_Class : TYPE_CLASS\nVAR_INPUT x : ANY_NUM; END_VAR\nF_Class := x.TypeClass;\nEND_FUNCTION
+FUNCTION F_Bits : DINT\nVAR_INPUT b : ANY_BIT; END_VAR\nF_Bits := b.diSize * 8;\nEND_FUNCTION
+FUNCTION F_Text : DINT\nVAR_INPUT s : ANY_STRING; END_VAR\nF_Text := s.diSize;\nEND_FUNCTION
+FUNCTION F_Set : BOOL\nVAR_INPUT n : ANY_INT; END_VAR\nVAR p : POINTER TO UINT; END_VAR\np := n.pValue; p^ := 77;\nEND_FUNCTION
+`
+  it('take the variables of their kind and tell what they are', () => {
+    const plc = good(FNS + prog('u : ULINT; i : INT; r : REAL; w : WORD; s : STRING(20); a, b, c, d : DINT; k1, k2 : TYPE_CLASS; target : UINT;', `
+      a := F_Size(u); b := F_Size(i); k1 := F_Class(r); k2 := F_Class(i); c := F_Bits(w); d := F_Text(s);
+      F_Set(target);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.k1'), v(plc, 'MAIN.k2'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.target')]).toEqual([8, 2, 14, 7, 16, 21, 77])
+  })
+
+  it('refuse a variable of another kind', () => {
+    expect(errors(run(FNS + prog('r : REAL; a : DINT;', 'a := F_Size(r);')))[0]).toMatch(/An input of type ANY_INT takes a whole number \(SINT to ULINT\), but this is REAL/)
+    expect(errors(run(FNS + prog('i : INT; a : DINT;', 'a := F_Bits(i);')))[0]).toMatch(/An input of type ANY_BIT takes BYTE, WORD, DWORD or LWORD, but this is INT/)
+    expect(errors(run(FNS + prog('i : INT; a : DINT;', 'a := F_Text(i);')))[0]).toMatch(/An input of type ANY_STRING takes STRING or WSTRING/)
+  })
+})

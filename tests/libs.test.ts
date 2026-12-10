@@ -2039,3 +2039,101 @@ END_FUNCTION_BLOCK
     expect(own.events.logged[0].eventClass).toBe('{12345678-0001-0002-0102-030405060708}')
   })
 })
+
+describe('small helpers real projects use', () => {
+  it('has the string functions for WSTRING', () => {
+    const plc = good(prog(`w : WSTRING := "pump station"; a, b, c, d, e, f, g : WSTRING; n, at : INT;`, `
+      n := WLEN(w); at := WFIND(w, "station");
+      a := WLEFT(w, 4); b := WRIGHT(w, 7); c := WMID(STR := w, LEN := 3, POS := 6); d := WCONCAT(a, "s");
+      e := WDELETE(w, 5, 1); f := WINSERT(w, "ing", 4); g := WREPLACE(w, "tank", 4, 1);`))
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.at'), v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d')]).toEqual([12, 6, 'pump', 'station', 'sta', 'pumps'])
+    expect([v(plc, 'MAIN.e'), v(plc, 'MAIN.f'), v(plc, 'MAIN.g')]).toEqual(['station', 'pumping station', 'tank station'])
+  })
+
+  it('writes EtherCAT states and product codes as text', () => {
+    const plc = good(prog(`st : ST_EcSlaveState; id : ST_EcSlaveIdentity; a, b, c, d, e, none : STRING;`, `
+      st.deviceState := EC_DEVICE_STATE_OP; a := F_ConvSlaveStateToString(state := st);
+      st.deviceState := EC_DEVICE_STATE_INIT OR EC_DEVICE_STATE_ERROR; st.linkState := EC_LINK_STATE_NOT_PRESENT; b := F_ConvSlaveStateToString(st);
+      c := F_ConvStateToString(16#0002); none := F_ConvStateToString(0);
+      id.vendorId := 2; id.productCode := 16#1A4B3052; id.revisionNo := 16#00110000; d := F_ConvProductCodeToString(id);
+      id.productCode := 16#12345678; e := F_ConvProductCodeToString(id);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.none')]).toEqual(['OP ', 'INIT Slave signals error Slave not present ', 'PREOP ', ' '])
+    expect([v(plc, 'MAIN.d'), v(plc, 'MAIN.e')]).toEqual(['EL6731-0000-0017', '16#12345678'])
+  })
+
+  it('writes distributed clock time as text and reads it back, and turns a string into bytes', () => {
+    const plc = good(prog(`dc, back, bad : T_DCTIME64; s : STRING(29); bytes : ARRAY[0..MAX_STRING_LENGTH] OF BYTE; text : T_MaxString; b0, b3, b4 : BYTE;`, `
+      dc := SYSTEMTIME_TO_DCTIME64(STRING_TO_SYSTEMTIME('2009-09-16-12:22:44.123'), 456, 0);
+      s := DCTIME64_TO_STRING(dc); back := STRING_TO_DCTIME64('2009-09-16-12:22:44.123456000'); bad := STRING_TO_DCTIME64('soon');
+      bytes := MAXSTRING_TO_BYTEARR('pump'); b0 := bytes[0]; b3 := bytes[3]; b4 := bytes[4];
+      bytes[0] := 16#50; text := BYTEARR_TO_MAXSTRING(bytes);`))
+    expect(v(plc, 'MAIN.s').slice(0, 26)).toBe('2009-09-16-12:22:44.123456')
+    expect(Math.abs(v(plc, 'MAIN.back') - v(plc, 'MAIN.dc'))).toBeLessThan(200)
+    expect([v(plc, 'MAIN.bad'), v(plc, 'MAIN.b0'), v(plc, 'MAIN.b3'), v(plc, 'MAIN.b4'), v(plc, 'MAIN.text')]).toEqual([0, 0x70, 0x70, 0, 'Pump'])
+  })
+})
+
+describe('motion: parameters, modulo moves, torque and the drive', () => {
+  it('reads and writes axis parameters', () => {
+    const plc = start(motion(`rd, rd2, rdTarget : MC_ReadParameter; wr, wr2 : MC_WriteParameter; rb : MC_ReadBoolParameter; wb : MC_WriteBoolParameter;
+      vMax, enc, target : LREAL; lim : BOOL; step : INT;`, `
+      rd(Axis := ax, Enable := TRUE, ParameterNumber := MC_AxisParameter.AxisVeloMax, ReadMode := READMODE_CYCLIC, Value => vMax);
+      rd2(Axis := ax, Enable := step > 2, ParameterNumber := MC_AxisParameter.AxisEncoderReferenceSystem, Value => enc);
+      rb(Axis := ax, Enable := step > 2, ParameterNumber := EnableLimitPos, Value => lim);
+      rdTarget(Axis := ax, Enable := TRUE, ParameterNumber := AxisTargetPosition, ReadMode := READMODE_CYCLIC, Value => target);
+      wr(Axis := ax, Execute := step = 1, ParameterNumber := MC_AxisParameter.AxisVeloMax, Value := 750.0);
+      wr2(Axis := ax, Execute := step = 1, ParameterNumber := AxisEncoderReferenceSystem, Value := 2.0);
+      wb(Axis := ax, Execute := step = 1, ParameterNumber := EnableLimitPos, Value := TRUE);
+      step := step + 1;`))
+    plc.scan()
+    expect(v(plc, 'MAIN.vMax')).toBe(2000)
+    for (let i = 0; i < 6; i++) plc.scan()
+    expect([v(plc, 'MAIN.vMax'), v(plc, 'MAIN.ax.Simulation.MaxVelocity'), v(plc, 'MAIN.enc'), v(plc, 'MAIN.lim'), v(plc, 'MAIN.rd2.Valid'), v(plc, 'MAIN.rd.Error')]).toEqual([750, 750, 2, true, true, false])
+  })
+
+  it('moves within one turn, the way round it is told', () => {
+    const plc = start(motion('first : MC_MoveAbsolute; mm : MC_MoveModulo; dir : MC_Direction := MC_Positive_Direction; want : LREAL := 30.0; go : BOOL;', `
+      first(Axis := ax, Execute := n > 5, Position := 350.0, Velocity := 1500.0);
+      mm(Axis := ax, Execute := go, Position := want, Velocity := 1500.0, Direction := dir);`))
+    until(plc, () => v(plc, 'MAIN.first.Done') === true)
+    const run = (dir: number, want: number) => {
+      set(plc, 'MAIN.go', false); plc.scan()
+      set(plc, 'MAIN.dir', dir); set(plc, 'MAIN.want', want); set(plc, 'MAIN.go', true)
+      until(plc, () => v(plc, 'MAIN.mm.Done') === true || v(plc, 'MAIN.mm.Error') === true)
+      return Math.round(v(plc, 'MAIN.ax.NcToPlc.ActPos') * 1000) / 1000
+    }
+    expect(run(1, 30)).toBe(390)        // on through 360
+    expect(run(3, 350)).toBe(350)       // back, the negative way
+    expect(run(2, 10)).toBe(370)        // 20 forward is shorter than 340 back
+    expect(run(1, 370 + 360)).toBe(1090) // a full turn on top: 370 is at 10, so 360 to come round to 10 again and 360 more
+    expect(run(4, 10)).toBe(1090)
+    expect(v(plc, 'MAIN.mm.ErrorID')).toBe(0x4b05)
+    // Beckhoff's own examples, from 90: positive to 0 ends at 360, positive to 360 at 720, negative to 360 at -360
+    expect(run(3, 280)).toBe(1000)
+    expect(run(2, 0)).toBe(1080)
+    expect(run(2, 400)).toBe(1080)       // no full turns on the shortest way
+    expect(v(plc, 'MAIN.mm.ErrorID')).toBe(0x4b06)
+    expect(run(1, -10)).toBe(1080)
+    expect(v(plc, 'MAIN.mm.Error')).toBe(true)
+  })
+
+  it('answers the torque block, the drive address and the drive reset without a drive', () => {
+    const plc = start(motion(`tq : MC_TorqueControl; da : MC_ReadDriveAddress; rs : FB_SoEReset; opt : ST_TorqueControlOptions; go, reset : BOOL; enc : E_NcEncoderType;`, `
+      tq(Axis := ax, Execute := go, Torque := 50.0, TorqueRamp := 100.0, VelocityLimitHigh := 120.0, VelocityLimitLow := -120.0, Options := opt);
+      da(Axis := ax, Execute := TRUE); enc := da.DriveAddress.NcEncoderType;
+      rs(Axis := ax, Execute := reset, NetId := '');`))
+    for (let i = 0; i < 10; i++) plc.scan()
+    expect([v(plc, 'MAIN.da.Done'), v(plc, 'MAIN.enc'), v(plc, 'MAIN.da.DriveAddress.NcAxisId')]).toEqual([true, 1, 1])
+    set(plc, 'MAIN.go', true)
+    plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.tq.Busy'), v(plc, 'MAIN.tq.Active'), v(plc, 'MAIN.tq.InTorque')]).toEqual([true, true, false])
+    until(plc, () => v(plc, 'MAIN.tq.InTorque') === true)
+    expect(v(plc, 'MAIN.ax.NcToPlc.ActVelo')).toBeGreaterThan(100)
+    set(plc, 'MAIN.ax.Simulation.Fault', 0x4550)
+    until(plc, () => v(plc, 'MAIN.tq.Error') === true)
+    expect([v(plc, 'MAIN.tq.ErrorID'), v(plc, 'MAIN.tq.InTorque'), v(plc, 'MAIN.ax.Status.Error')]).toEqual([0x4550, false, true])
+    set(plc, 'MAIN.reset', true)
+    plc.scan(); plc.scan(); plc.scan()
+    expect([v(plc, 'MAIN.rs.Busy'), v(plc, 'MAIN.rs.Error'), v(plc, 'MAIN.ax.Status.Error')]).toEqual([false, false, false])
+  })
+})

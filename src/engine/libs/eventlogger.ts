@@ -833,6 +833,23 @@ VAR_IN_OUT CONSTANT
 END_VAR
 _json := sJsonAttribute;
 END_METHOD
+// As CreateEx, for an alarm that needs no confirmation. It is not in Beckhoff's manual; their
+// samples call it with an event entry and the source.
+METHOD CreateEx2 : HRESULT
+VAR_INPUT
+    stEventEntry : TcEventEntry;
+    ipSourceInfo : I_TcSourceInfo := 0;
+END_VAR
+__Make(stEventEntry.uuidEventClass, stEventEntry.nEventId, stEventEntry.eSeverity, ipSourceInfo);
+_confirm := FALSE;
+__FS_EV('alarmNew', _class, _id, _sourceName, _severity, _confirm);
+END_METHOD
+// The alarm as an event, once it was created; nothing (0) before.
+PROPERTY ipEvent : I_TcEventBase
+GET
+IF _made THEN ipEvent := THIS^; ELSE ipEvent := 0; END_IF
+END_GET
+END_PROPERTY
 // S_FALSE when the alarm was raised already.
 METHOD Raise : HRESULT
 VAR_INPUT
@@ -845,7 +862,7 @@ END_METHOD
 METHOD Clear : HRESULT
 VAR_INPUT
     nTimeStamp : ULINT;
-    bResetConfirmation : BOOL;
+    bResetConfirmation : BOOL := FALSE;
 END_VAR
 IF NOT _made THEN Clear := ${E_FAIL}; RETURN; END_IF
 IF __FS_EV('alarmSet', _class, _id, _sourceName, 2, nTimeStamp, bResetConfirmation) = 0 THEN Clear := 1; RETURN; END_IF

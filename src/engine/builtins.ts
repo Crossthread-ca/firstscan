@@ -114,7 +114,9 @@ function shift(name: string, f: (v: number, n: number, bits: number) => number):
   }
 }
 
-function strFn(name: string, params: string[], kinds: string, result: 'str' | 'int', f: (...x: any[]) => any): Def {
+const WSTR255 = strType(255, true)
+
+function strFn(name: string, params: string[], kinds: string, result: 'str' | 'int' | 'wstr', f: (...x: any[]) => any): Def {
   return {
     params,
     impl: (c, a, _ctx, loc) => {
@@ -122,8 +124,8 @@ function strFn(name: string, params: string[], kinds: string, result: 'str' | 'i
         if (kinds[i] === 's' ? !strArg(c, a[i], loc, name) : !intArg(c, a[i], loc, name)) return c.bad()
       }
       const gs = a.map(x => x.get)
-      const t = result === 'str' ? STR255 : T.INT
-      const cut = result === 'str' ? (s: string) => (s.length > 255 ? s.slice(0, 255) : s) : (x: any) => x
+      const t = result === 'str' ? STR255 : result === 'wstr' ? WSTR255 : T.INT
+      const cut = result !== 'int' ? (s: string) => (s.length > 255 ? s.slice(0, 255) : s) : (x: any) => x
       let get: Getter
       if (gs.length === 1) get = fr => cut(f(gs[0](fr)))
       else if (gs.length === 2) get = fr => cut(f(gs[0](fr), gs[1](fr)))
@@ -256,6 +258,16 @@ const DEFS: Record<string, Def> = {
   delete: strFn('DELETE', ['str', 'len', 'pos'], 'sii', 'str', (s: string, len: number, pos: number) => (pos < 1 || len <= 0 ? s : s.slice(0, pos - 1) + s.slice(pos - 1 + len))),
   replace: strFn('REPLACE', ['str1', 'str2', 'l', 'p'], 'ssii', 'str', (a: string, b: string, l: number, p: number) => (p < 1 ? a : a.slice(0, p - 1) + b + a.slice(p - 1 + Math.max(0, l)))),
   find: strFn('FIND', ['str1', 'str2'], 'ss', 'int', (a: string, b: string) => (b === '' ? 0 : a.indexOf(b) + 1)),
+  // the same for WSTRING
+  wlen: strFn('WLEN', ['str'], 's', 'int', (s: string) => s.length),
+  wleft: strFn('WLEFT', ['str', 'size'], 'si', 'wstr', (s: string, n: number) => s.slice(0, Math.max(0, n))),
+  wright: strFn('WRIGHT', ['str', 'size'], 'si', 'wstr', (s: string, n: number) => (n <= 0 ? '' : s.slice(-n))),
+  wmid: strFn('WMID', ['str', 'len', 'pos'], 'sii', 'wstr', (s: string, len: number, pos: number) => (pos < 1 ? '' : s.substr(pos - 1, Math.max(0, len)))),
+  wconcat: strFn('WCONCAT', ['str1', 'str2'], 'ss', 'wstr', (a: string, b: string) => a + b),
+  winsert: strFn('WINSERT', ['str1', 'str2', 'pos'], 'ssi', 'wstr', (a: string, b: string, pos: number) => { const p = Math.max(0, Math.min(a.length, pos)); return a.slice(0, p) + b + a.slice(p) }),
+  wdelete: strFn('WDELETE', ['str', 'len', 'pos'], 'sii', 'wstr', (s: string, len: number, pos: number) => (pos < 1 || len <= 0 ? s : s.slice(0, pos - 1) + s.slice(pos - 1 + len))),
+  wreplace: strFn('WREPLACE', ['str1', 'str2', 'l', 'p'], 'ssii', 'wstr', (a: string, b: string, l: number, p: number) => (p < 1 ? a : a.slice(0, p - 1) + b + a.slice(p - 1 + Math.max(0, l)))),
+  wfind: strFn('WFIND', ['str1', 'str2'], 'ss', 'int', (a: string, b: string) => (b === '' ? 0 : a.indexOf(b) + 1)),
   f_toucase: strFn('F_ToUCase', ['in'], 's', 'str', (s: string) => s.toUpperCase()),
   f_tolcase: strFn('F_ToLCase', ['in'], 's', 'str', (s: string) => s.toLowerCase()),
   f_ltrim: strFn('F_LTrim', ['in'], 's', 'str', (s: string) => s.replace(/^ +/, '')),

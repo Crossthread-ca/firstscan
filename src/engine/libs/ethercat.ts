@@ -283,6 +283,66 @@ VAR_GLOBAL CONSTANT
     EC_LINK_STATE_PORT_D : BYTE := 16#80;
 END_VAR
 
+// A state as text: 'OP', or 'INIT Slave not present' when more than one thing is to be said.
+FUNCTION F_ConvStateToString : STRING
+VAR_INPUT
+    nState : WORD;              // the device state in the low byte, the link state in the high byte
+END_VAR
+VAR
+    n : WORD;
+END_VAR
+n := nState AND 16#000F;
+IF n = 1 THEN F_ConvStateToString := 'INIT ';
+ELSIF n = 2 THEN F_ConvStateToString := 'PREOP ';
+ELSIF n = 3 THEN F_ConvStateToString := 'BOOT ';
+ELSIF n = 4 THEN F_ConvStateToString := 'SAFEOP ';
+ELSIF n = 8 THEN F_ConvStateToString := 'OP ';
+END_IF
+IF (nState AND 16#0010) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave signals error '); END_IF
+IF (nState AND 16#0020) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Invalid vendorId, productCode... read '); END_IF
+IF (nState AND 16#0040) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Initialization error occurred '); END_IF
+IF (nState AND 16#0080) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave disabled '); END_IF
+IF (nState AND 16#0100) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave not present '); END_IF
+IF (nState AND 16#0200) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave signals link error '); END_IF
+IF (nState AND 16#0400) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave signals missing link '); END_IF
+IF (nState AND 16#0800) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Slave signals unexpected link '); END_IF
+IF (nState AND 16#1000) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Communication port A '); END_IF
+IF (nState AND 16#2000) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Communication port B '); END_IF
+IF (nState AND 16#4000) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Communication port C '); END_IF
+IF (nState AND 16#8000) <> 0 THEN F_ConvStateToString := CONCAT(F_ConvStateToString, 'Communication port D '); END_IF
+IF F_ConvStateToString = '' THEN F_ConvStateToString := ' '; END_IF
+END_FUNCTION
+
+FUNCTION F_ConvSlaveStateToString : STRING
+VAR_INPUT
+    state : ST_EcSlaveState;
+END_VAR
+F_ConvSlaveStateToString := F_ConvStateToString(BYTE_TO_WORD(state.deviceState) OR SHL(BYTE_TO_WORD(state.linkState), 8));
+END_FUNCTION
+
+// A Beckhoff product code as the name on the terminal: 'EL6731-0000-0017'. The series is known for
+// EL, EK and EP; for anything else the code is given as a number.
+FUNCTION F_ConvProductCodeToString : STRING
+VAR_INPUT
+    stSlaveIdentity : ST_EcSlaveIdentity;
+END_VAR
+VAR
+    series : UDINT;
+    name : STRING(8);
+END_VAR
+series := stSlaveIdentity.productCode AND 16#FFFF;
+IF series = 16#3052 THEN name := 'EL';
+ELSIF series = 16#2C52 THEN name := 'EK';
+ELSIF series = 16#4052 THEN name := 'EP';
+ELSE
+    F_ConvProductCodeToString := CONCAT('16#', DWORD_TO_HEXSTR(stSlaveIdentity.productCode, 8, FALSE));
+    RETURN;
+END_IF
+F_ConvProductCodeToString := CONCAT(name, UDINT_TO_STRING(SHR(stSlaveIdentity.productCode, 16)));
+F_ConvProductCodeToString := CONCAT(F_ConvProductCodeToString, CONCAT('-', DWORD_TO_DECSTR(stSlaveIdentity.revisionNo AND 16#FFFF, 4)));
+F_ConvProductCodeToString := CONCAT(F_ConvProductCodeToString, CONCAT('-', DWORD_TO_DECSTR(SHR(stSlaveIdentity.revisionNo, 16), 4)));
+END_FUNCTION
+
 // Is this a Beckhoff device?
 FUNCTION F_CheckVendorId : BOOL
 VAR_INPUT
@@ -341,8 +401,11 @@ ${block({
   name: 'FB_EcGetConfSlaves',
   inputs: `    pArrEcConfSlaveInfo : POINTER TO ARRAY[0..EC_MAX_SLAVES] OF ST_EcSlaveConfigData;
     cbBufLen : UDINT;`,
-  outputs: '    nSlaves : UINT;',
-  start: `_r := __FS_EC('conf', pArrEcConfSlaveInfo, cbBufLen, SIZEOF(ST_EcSlaveConfigData));`,
+  // the manual calls the error number nErrId; code written against the library uses nErrorId, so both are there
+  outputs: '    nSlaves : UINT;\n    nErrorId : UDINT;',
+  start: `nErrorId := 0;
+    _r := __FS_EC('conf', pArrEcConfSlaveInfo, cbBufLen, SIZEOF(ST_EcSlaveConfigData));
+    IF _r < 0 THEN nErrorId := LINT_TO_UDINT(-_r); END_IF`,
   finish: 'nSlaves := LINT_TO_UINT(_r);',
 })}${block({
   name: 'FB_EcGetSlaveIdentity',

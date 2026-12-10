@@ -821,12 +821,19 @@ export class Compiler {
     const o: Obj = { $t: pou }
     const fr: Frame = { self: o, loc: EMPTY }
     // a program is there while its own variables are set up: a block inside it may ask it for something (MAIN.Context)
-    if (pou.kind === 'program') pou.inst = o
+    if (pou.kind === 'program') {
+      pou.inst = o
+      // and its plain variables have a value from the start, for whoever reads one before its turn
+      for (const v of pou.allVars) if (!v.byRef && !this.isAggregate(v.type)) o[v.key] = this.defaultOf(v.type)()
+    }
     for (const v of pou.allVars) o[v.key] = v.init ? v.init(fr) : this.defaultOf(v.type)()
     this.depthGuard--
     if (runInit && pou.fbInit) this.runFbInit(pou, o, null, NOFRAME)
     return o
   }
+
+  /** A program's variables. They are set up when the PLC starts, or sooner when a start value elsewhere reads one of them. */
+  programInstance(pou: PouInfo): Obj { return pou.inst ?? this.newInstance(pou, true) }
 
   private runFbInit(pou: PouInfo, o: Obj, bind: ((fr: Frame, loc: Obj) => void) | null, fr: Frame) {
     const m = pou.fbInit!
@@ -1002,6 +1009,7 @@ export class Compiler {
     this.depthGuard = 0
     this.R.depth = 0
     this.R.budget = 50_000_000
+    for (const p of this.pous.values()) if (p.kind === 'program') p.inst = null
     for (const g of this.gvls) {
       for (const k of Object.keys(g.store)) delete g.store[k]
       // every variable gets a value first, because the start value of one may use another. Function blocks
@@ -1012,8 +1020,7 @@ export class Compiler {
       for (const g of this.gvls) for (const v of g.vars) if (v.constant === pass && !this.dead.has(v.file)) g.store[v.key] = v.init!(NOFRAME)
     }
     for (const s of this.statics) for (const v of s.vars) if (!this.dead.has(v.file)) s.store[v.key] = v.init ? v.init(NOFRAME) : this.defaultOf(v.type)()
-    for (const p of this.pous.values()) if (p.kind === 'program') p.inst = null
-    for (const p of this.pous.values()) if (p.kind === 'program' && !this.dead.has(p.file)) p.inst = this.newInstance(p, true)
+    for (const p of this.pous.values()) if (p.kind === 'program' && !this.dead.has(p.file) && !p.inst) p.inst = this.newInstance(p, true)
   }
 
   private fbInside = new Map<Type, boolean>()
@@ -1914,11 +1921,12 @@ export class Compiler {
       case 'prog': {
         const pou = o.pou
         const v = pou.byName.get(name)
-        if (v) return this.varVal(v, () => pou.inst!, ctx)
+        const inst = () => this.programInstance(pou)
+        if (v) return this.varVal(v, inst, ctx)
         const p = pou.props.get(name)
-        if (p) return this.propVal(p, () => pou.inst!, nloc, false)
+        if (p) return this.propVal(p, inst, nloc, false)
         const m = pou.methods.get(name)
-        if (m) return { r: 'method', name, raw: m.raw, sig: m, self: () => pou.inst!, virt: false, fixed: m }
+        if (m) return { r: 'method', name, raw: m.raw, sig: m, self: inst, virt: false, fixed: m }
         this.err(nloc, `The program ${pou.raw} has no variable or method "${raw}"`)
         return this.bad()
       }
@@ -2434,7 +2442,7 @@ export class Compiler {
       case 'method': return this.callMethod(f, e.args, ctx, loc)
       case 'prog': {
         const pou = f.pou
-        return this.callFb(pou, () => pou.inst!, e.args, ctx, loc)
+        return this.callFb(pou, () => this.programInstance(pou), e.args, ctx, loc)
       }
       case 'super': {
         const base = f.pou

@@ -1461,3 +1461,61 @@ END_FUNCTION
     expect(errors(run(prog('a : ARRAY[*] OF INT;', '')))[0]).toBe('a is an ARRAY[*], which has no size of its own. Only a VAR_IN_OUT can be one: the array that is handed in decides the size')
   })
 })
+
+describe('structures with function blocks inside', () => {
+  const PARTS = `FUNCTION_BLOCK FB_Part
+VAR nId : INT; rOwner : REFERENCE TO ST_Base; ipNothing : I_Any; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ip : I_Any; owner : REFERENCE TO ST_Base; id : INT; END_VAR
+nId := id; rOwner REF= owner; ipNothing := ip;
+END_METHOD
+METHOD OwnerTag : INT
+IF __ISVALIDREF(rOwner) THEN OwnerTag := rOwner.nTag; ELSE OwnerTag := -1; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+INTERFACE I_Any
+END_INTERFACE
+PROGRAM NO
+VAR Obj : I_Any; nSeen : INT; END_VAR
+END_PROGRAM
+TYPE ST_Base : STRUCT
+  nTag : INT := 7;
+  fbSelf : FB_Part(NO.Obj, THIS^, 1);
+END_STRUCT END_TYPE
+TYPE ST_Wide EXTENDS ST_Base : STRUCT
+  fbMore : FB_Part(NO.Obj, THIS^, nTag + 1);
+  nTwice : INT := nTag * 2;
+  aParts : ARRAY[1..2] OF FB_Part(NO.Obj, THIS^, 9);
+END_STRUCT END_TYPE
+`
+  it('gives members their FB_init values, with the structure itself and its earlier members at hand', () => {
+    const plc = good(PARTS + prog('w : ST_Wide; a, b, c, d, e, f : INT; list : ARRAY[0..1] OF ST_Wide;', `
+      a := w.fbSelf.nId; b := w.fbMore.nId; c := w.nTwice; d := w.aParts[2].nId;
+      w.nTag := 30; e := w.fbSelf.OwnerTag() + w.fbMore.OwnerTag();
+      list[1].nTag := 5; f := list[1].fbMore.OwnerTag() + list[0].fbMore.OwnerTag();`) + '\nVAR_GLOBAL\n  gWide : ST_Wide;\nEND_VAR')
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.e'), v(plc, 'MAIN.f')]).toEqual([1, 8, 14, 9, 60, 12])
+    expect(errors(run('TYPE ST_X : STRUCT p : FB_Need; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Need\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; n : INT; END_VAR\nEND_METHOD\nEND_FUNCTION_BLOCK\n' + prog('x : ST_X;', '')))[0]).toMatch(/FB_Need needs start values for FB_init/)
+  })
+
+  it('binds, asks about and passes on a REFERENCE TO member', () => {
+    const plc = good(`TYPE ST_Sel : STRUCT sName : STRING(10); rValue : REFERENCE TO LREAL; END_STRUCT END_TYPE\n` + prog(`sel : ARRAY[0..1] OF ST_Sel; fA : LREAL := 1.5; fB : LREAL := 2.5; r2 : REFERENCE TO LREAL; none : REFERENCE TO LREAL;
+      ok0, ok1, after : BOOL; sum : LREAL; copy : ST_Sel;`, `
+      ok0 := __ISVALIDREF(sel[0].rValue);
+      sel[0].rValue REF= fA; sel[1].rValue REF= fB;
+      ok1 := __ISVALIDREF(sel[0].rValue);
+      sel[0].rValue := sel[0].rValue + 10.0;
+      sum := sel[0].rValue + sel[1].rValue;
+      r2 REF= sel[1].rValue; r2 := 7.0;
+      copy := sel[0];
+      sel[1].rValue REF= none; after := __ISVALIDREF(sel[1].rValue);`))
+    expect([v(plc, 'MAIN.ok0'), v(plc, 'MAIN.ok1'), v(plc, 'MAIN.fA'), v(plc, 'MAIN.sum'), v(plc, 'MAIN.fB'), v(plc, 'MAIN.after')]).toEqual([false, true, 11.5, 14, 7, false])
+    const unbound = run(`TYPE ST_Sel : STRUCT rValue : REFERENCE TO LREAL; END_STRUCT END_TYPE\n` + prog('s : ST_Sel; x : LREAL;', 'x := s.rValue;'))
+    unbound.scan()
+    expect(unbound.fault?.msg).toMatch(/The reference rValue is not bound/)
+  })
+
+  it('lets a start value read a program that is set up later', () => {
+    const plc = good(`PROGRAM Late\nVAR nBase : INT := 40; fbT : TON; END_VAR\nEND_PROGRAM\nFUNCTION_BLOCK FB_Reads\nVAR n : INT := Late.nBase + 2; END_VAR\nEND_FUNCTION_BLOCK\n` + prog('r : FB_Reads; x : INT;', 'x := r.n;') + '\nVAR_GLOBAL\n  gEarly : INT := Late.nBase;\nEND_VAR')
+    expect([v(plc, 'MAIN.x'), v(plc, 'gEarly')]).toEqual([42, 40])
+  })
+})

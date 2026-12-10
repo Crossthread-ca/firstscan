@@ -251,3 +251,18 @@ END_PROGRAM`,
     expect(r.text).toMatch(/MAIN\.n\s+9/)
   })
 })
+
+describe("firstscan test with Beckhoff's test framework", () => {
+  it('prints the test cases under their category and exits with 1 when one fails', () => {
+    const top = mkdtempSync(join(tmpdir(), 'firstscan-tf-'))
+    project(top, 'UnitTest', {
+      FB_TestSum: `{ attribute 'Name':='Sum' }\n{ attribute 'Category':='Math' }\nFUNCTION_BLOCK FB_TestSum EXTENDS FB_TestCaseBase\nVAR nResult, nExpected : UINT; END_VAR\nnResult := 2 + 2; nExpected := 4;\nAssertEqual(anyActual := nResult, anyExpected := nExpected, sMessage := 'wrong sum');\nSucceed();\nEND_FUNCTION_BLOCK`,
+      FB_TestDiff: `{ attribute 'Category':='Math' }\nFUNCTION_BLOCK FB_TestDiff EXTENDS FB_TestCaseBase\nVAR nResult, nExpected : UINT; END_VAR\nnResult := 4 - 1; nExpected := 2;\nAssertEqual(anyActual := nResult, anyExpected := nExpected, sMessage := 'wrong difference');\nSucceed();\nEND_FUNCTION_BLOCK`,
+      MAIN: `PROGRAM MAIN\nVAR fbT1 : FB_TestSum; fbT2 : FB_TestDiff; END_VAR\nTc3_PlcTestFramework.F_CallTestController();\nEND_PROGRAM`,
+    }, ['Tc3_PlcTestFramework'])
+    const r = run('test', join(top, 'UnitTest'))
+    expect(r.code).toBe(1)
+    expect(r.text).toMatch(/Math\n\s+✓ Sum\s+1 assert\n\s+✗ FB_TestDiff\n\s+wrong difference \(expected 2 but got 3\)/)
+    expect(r.text).toMatch(/2 tests: 1 passed, 1 failed/)
+  })
+})

@@ -108,7 +108,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_plctestframework', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 

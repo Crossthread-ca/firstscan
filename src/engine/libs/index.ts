@@ -10,6 +10,7 @@ import { TCPIP_LIB } from './tcpip'
 import { XML_LIB } from './xml'
 import { ETHERCAT_LIB } from './ethercat'
 import { EVENT_LIB } from './eventlogger'
+import { TESTFW_LIB } from './testframework'
 import { UTILITIES } from './utilities'
 import { PRELUDE } from '../prelude'
 
@@ -52,7 +53,9 @@ const xml = library('(Tc3_JsonXml, XML)', ['Tc3_JsonXml'], XML_LIB)
 const ethercat = library('(Tc2_EtherCAT)', ['Tc2_EtherCAT'], ETHERCAT_LIB)
 const events = library('(Tc3_EventLogger)', ['Tc3_EventLogger'], EVENT_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events]
+const testfw = library('(Tc3_PlcTestFramework)', ['Tc3_PlcTestFramework'], TESTFW_LIB)
+
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events, testfw]
 
 const preludeNames = new Set(declared(PRELUDE).keys())
 

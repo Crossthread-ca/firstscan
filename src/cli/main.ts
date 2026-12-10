@@ -372,7 +372,7 @@ export function cli(argv: string[], out: Out): number {
       }
       // test
       if (!readTests(plc)) {
-        if (!json) out.log(yellow('No test suites found. A suite is a function block that EXTENDS FB_TestSuite, called through TcUnit.RUN().'))
+        if (!json) out.log(yellow('No tests found. A TcUnit suite is a function block that EXTENDS FB_TestSuite, called through TcUnit.RUN(). A test case of Tc3_PlcTestFramework is one that EXTENDS FB_TestCaseBase, with F_CallTestController() called in every cycle.'))
         res.tests = 0
         continue
       }
@@ -388,7 +388,7 @@ export function cli(argv: string[], out: Out): number {
           out.log(bold(s.name))
           for (const t of s.tests) {
             if (t.failed) out.log(`  ${red('✗')} ${t.name}\n      ${t.message}`)
-            else if (!t.finished) out.log(`  ${yellow('…')} ${t.name}\n      did not finish (TEST_FINISHED was never reached)`)
+            else if (!t.finished) out.log(`  ${yellow('…')} ${t.name}\n      ${t.waiting ?? 'did not finish (TEST_FINISHED was never reached)'}`)
             else out.log(`  ${green('✓')} ${t.name}${dim(`  ${t.asserts} assert${t.asserts === 1 ? '' : 's'}`)}`)
           }
           if (!s.tests.length) out.log(dim('  no tests ran in this suite'))

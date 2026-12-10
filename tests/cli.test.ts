@@ -266,3 +266,49 @@ describe("firstscan test with Beckhoff's test framework", () => {
     expect(r.text).toMatch(/2 tests: 1 passed, 1 failed/)
   })
 })
+
+describe('a repository that holds the TcUnit library itself', () => {
+  it('runs that library instead of the stand-in and reads the results from what it logs', () => {
+    const top = mkdtempSync(join(tmpdir(), 'firstscan-tcu-'))
+    mkdirSync(join(top, '.git'))
+    // not TcUnit, but shaped like it: its own list GVL_TcUnit, and results written as messages
+    project(join(top, 'lib'), 'TcUnit', {
+      GVL_TcUnit: `VAR_GLOBAL\n  nCalls : UDINT;\n  nFailed : UINT;\nEND_VAR`,
+      FB_TestSuite: `FUNCTION_BLOCK FB_TestSuite\nMETHOD AssertTrue\nVAR_INPUT Condition : BOOL; Message : STRING; END_VAR\nIF NOT Condition AND GVL_TcUnit.nCalls = 1 THEN\n  GVL_TcUnit.nFailed := GVL_TcUnit.nFailed + 1;\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, 'FAILED TEST $'PRG_TEST.Checks@Second$', EXP: TRUE, ACT: FALSE, MSG: %s', Message);\nEND_IF\nEND_METHOD\nEND_FUNCTION_BLOCK`,
+      RUN: `FUNCTION RUN : BOOL\nGVL_TcUnit.nCalls := GVL_TcUnit.nCalls + 1;\nIF GVL_TcUnit.nCalls = 3 THEN\n  ADSLOGSTR(ADSLOG_MSGTYPE_HINT, '| Test suite ID=0 $'PRG_TEST.Checks$'', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_HINT, '| Test name=First', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_HINT, '| Test status=PASS, number of asserts=2, duration=0.0', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_HINT, '| Test name=Second', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_HINT, '| Test status=FAIL, number of asserts=1, duration=0.0', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| ==========TESTS FINISHED RUNNING==========', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| Test suites: 1', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| Tests: 2', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| Successful tests: 1', '');\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| Failed tests: %s', UINT_TO_STRING(GVL_TcUnit.nFailed));\n  ADSLOGSTR(ADSLOG_MSGTYPE_ERROR, '| ======================================', '');\nEND_IF\nEND_FUNCTION`,
+    })
+    project(top, 'App', {
+      FB_Checks: `FUNCTION_BLOCK FB_Checks EXTENDS TcUnit.FB_TestSuite\nAssertTrue(Condition := 1 > 2, Message := 'one is not more than two');\nEND_FUNCTION_BLOCK`,
+      PRG_TEST: `PROGRAM PRG_TEST\nVAR Checks : FB_Checks; END_VAR\nChecks();\nTcUnit.RUN();\nEND_PROGRAM`,
+    }, ['TcUnit'])
+    const r = run('test', join(top, 'App'))
+    expect(r.text).toMatch(/library TcUnit/)
+    expect(r.text).toMatch(/PRG_TEST\.Checks\n\s+✓ First\s+2 asserts\n\s+✗ Second\n\s+EXP: TRUE, ACT: FALSE, MSG: one is not more than two/)
+    expect(r.text).toMatch(/2 tests: 1 passed, 1 failed/)
+    expect(r.code).toBe(1)
+    // without the library in the repository, the stand-in is used as before
+    const alone = mkdtempSync(join(tmpdir(), 'firstscan-tcu-'))
+    mkdirSync(join(alone, '.git'))
+    project(alone, 'App', {
+      FB_Checks: `FUNCTION_BLOCK FB_Checks EXTENDS TcUnit.FB_TestSuite\nTEST('Simple');\nAssertTrue(Condition := 2 > 1, Message := 'two is more');\nTEST_FINISHED();\nEND_FUNCTION_BLOCK`,
+      PRG_TEST: `PROGRAM PRG_TEST\nVAR Checks : FB_Checks; END_VAR\nTcUnit.RUN();\nEND_PROGRAM`,
+    }, ['TcUnit'])
+    const s = run('test', join(alone, 'App'))
+    expect(s.text).toMatch(/✓ Simple\s+1 assert/)
+    expect(s.code).toBe(0)
+  })
+
+  it('says so when the library never reports the end of the run', () => {
+    const top = mkdtempSync(join(tmpdir(), 'firstscan-tcu-'))
+    mkdirSync(join(top, '.git'))
+    project(join(top, 'lib'), 'TcUnit', {
+      GVL_TcUnit: `VAR_GLOBAL\n  nCalls : UDINT;\nEND_VAR`,
+      FB_TestSuite: `FUNCTION_BLOCK FB_TestSuite\nEND_FUNCTION_BLOCK`,
+      RUN: `FUNCTION RUN : BOOL\nGVL_TcUnit.nCalls := GVL_TcUnit.nCalls + 1;\nEND_FUNCTION`,
+    })
+    project(top, 'App', { PRG_TEST: `PROGRAM PRG_TEST\nVAR s : TcUnit.FB_TestSuite; END_VAR\nTcUnit.RUN();\nEND_PROGRAM` }, ['TcUnit'])
+    const r = run('test', join(top, 'App'), '--timeout', '200ms')
+    expect(r.text).toMatch(/TcUnit did not report the end of the test run in the time given/)
+    expect(r.code).toBe(1)
+  })
+})

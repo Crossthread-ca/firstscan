@@ -1563,3 +1563,74 @@ FUNCTION F_Set : BOOL\nVAR_INPUT n : ANY_INT; END_VAR\nVAR p : POINTER TO UINT; 
     expect(errors(run(FNS + prog('i : INT; a : DINT;', 'a := F_Text(i);')))[0]).toMatch(/An input of type ANY_STRING takes STRING or WSTRING/)
   })
 })
+
+describe('subrange types and references that calls return', () => {
+  it('starts a variable of a subrange type at the lower limit', () => {
+    const plc = good(`VAR_GLOBAL CONSTANT\n  MAX_ITEMS : UINT := 8;\nEND_VAR\nTYPE ST_Pick : STRUCT nSlot : UINT(2..MAX_ITEMS); nPlain : UINT; END_STRUCT END_TYPE\n` + prog('a : UINT(1..MAX_ITEMS); b : INT(-5..5); c : INT(0..9); d : USINT(3..4) := 4; st : ST_Pick; list : ARRAY[1..8] OF INT; x : INT; turns : ARRAY[1..3] OF UINT(1..MAX_ITEMS); grid : ARRAY[0..1, 0..1] OF INT(5..6);', 'list[a] := 7; x := list[1];'))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.st.nSlot'), v(plc, 'MAIN.st.nPlain'), v(plc, 'MAIN.x')]).toEqual([1, -5, 0, 4, 2, 0, 7])
+    expect([v(plc, 'MAIN.turns'), v(plc, 'MAIN.grid[1,1]')]).toEqual([[1, 1, 1], 5])
+  })
+
+  it('lets a method return no reference, and faults only when it is used', () => {
+    const LIST = `FUNCTION_BLOCK FB_Item
+VAR_INPUT n : INT; sName : STRING; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_List
+VAR Items : ARRAY[1..3] OF FB_Item; END_VAR
+METHOD Find : REFERENCE TO FB_Item
+VAR_INPUT Name : STRING; END_VAR
+VAR i : INT; END_VAR
+FOR i := 1 TO 3 DO
+  IF Items[i].sName = Name THEN Find REF= Items[i]; RETURN; END_IF
+END_FOR
+END_METHOD
+METHOD Pass : REFERENCE TO FB_Item
+VAR_INPUT Name : STRING; END_VAR
+Pass REF= Find(Name);
+END_METHOD
+END_FUNCTION_BLOCK
+`
+    const plc = good(LIST + prog('list : FB_List; r : REFERENCE TO FB_Item; a : INT; found, none, direct : BOOL;', `
+      list.Items[2].sName := 'two'; list.Items[2].n := 22;
+      r REF= list.Pass('two'); found := __ISVALIDREF(r); a := r.n;
+      r REF= list.Pass('nine'); none := NOT __ISVALIDREF(r);
+      direct := __ISVALIDREF(list.Find('two')) AND NOT __ISVALIDREF(list.Find('nine'));`))
+    expect([v(plc, 'MAIN.found'), v(plc, 'MAIN.a'), v(plc, 'MAIN.none'), v(plc, 'MAIN.direct')]).toEqual([true, 22, true, true])
+    const used = run(LIST + prog('list : FB_List; a : INT;', `a := list.Find('nine').n;`))
+    used.scan()
+    expect(used.fault?.msg).toMatch(/Find returned a reference that is not bound to a variable/)
+  })
+
+  it('reads the type classes through IBaseLibrary, and starts a BIT at 1', () => {
+    const plc = good(`TYPE ST_Flags : STRUCT bOn : BIT := 1; bOff : BIT := 0; END_STRUCT END_TYPE\n` + prog('k1, k2 : TYPE_CLASS; f : ST_Flags; a, b : BOOL;', 'k1 := IBaseLibrary.TYPE_INT; k2 := IBaseLibrary.TypeClass.TYPE_LREAL; a := f.bOn; b := f.bOff;'))
+    expect([v(plc, 'MAIN.k1'), v(plc, 'MAIN.k2'), v(plc, 'MAIN.a'), v(plc, 'MAIN.b')]).toEqual([7, 15, true, false])
+  })
+})
+
+describe("{attribute 'instance-path'}", () => {
+  it('gives a function block the path of the instance it is, with the project name in front', () => {
+    const src = `FUNCTION_BLOCK FB_Named
+VAR
+  {attribute 'instance-path'}
+  {attribute 'noinit'}
+  sPath : STRING(60);
+END_VAR
+METHOD Path : STRING(60)
+Path := sPath;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Special EXTENDS FB_Named
+END_FUNCTION_BLOCK
+TYPE ST_Cell : STRUCT fbInside : FB_Named; n : INT; END_STRUCT END_TYPE
+` + prog('fbPump : FB_Named; fbOther : FB_Special; aFb : ARRAY[1..2] OF FB_Named; stCell : ST_Cell; a, b, c, d, sProject : STRING(60);', `
+      a := fbPump.Path(); b := fbOther.Path(); c := aFb[2].Path(); d := stCell.fbInside.Path();
+      sProject := TwinCAT_SystemInfoVarList._AppInfo.ProjectName;`) + '\nVAR_GLOBAL\n  gfbShared : FB_Named;\nEND_VAR'
+    const plc = new Plc([{ name: 'MAIN.st', text: src }], { projectName: 'Line1' })
+    expect(plc.diags.filter(d => d.severity === 'error')).toEqual([])
+    plc.scan()
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.sProject')]).toEqual(['Line1.MAIN.fbPump', 'Line1.MAIN.fbOther', 'Line1.MAIN.aFb[2]', 'Line1.MAIN.stCell.fbInside', 'Line1'])
+    expect(String(v(plc, 'gfbShared.sPath'))).toMatch(/^Line1\.(\w+\.)?gfbShared$/)
+    plc.reset(); plc.scan()
+    expect(v(plc, 'MAIN.a')).toBe('Line1.MAIN.fbPump')
+  })
+})

@@ -4,7 +4,7 @@ export interface Loc { file: number; pos: number; end: number; line: number; col
 
 // ───────── types as written in source ─────────
 export type TypeRef =
-  | { k: 'name'; name: string; raw: string; strLen?: Expr; /** What stood before the last dot: TcoCore in TcoCore.TcoTask. */ ns?: string; loc: Loc }
+  | { k: 'name'; name: string; raw: string; strLen?: Expr; /** What stood before the last dot: TcoCore in TcoCore.TcoTask. */ ns?: string; /** The lower limit of a subrange: 1 in UINT(1..10). */ lo?: Expr; loc: Loc }
   | { k: 'array'; dims: { lo: Expr; hi: Expr }[]; /** ARRAY[*]: how many dimensions, their bounds left open. */ open?: number; elem: TypeRef; loc: Loc }
   | { k: 'pointer'; to: TypeRef; loc: Loc }
   | { k: 'reference'; to: TypeRef; loc: Loc }

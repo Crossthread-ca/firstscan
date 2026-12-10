@@ -90,7 +90,7 @@ export type Res =
   | { r: 'prog'; pou: PouInfo }
   | { r: 'method'; name: string; raw: string; sig: Callable | null; self: Getter; virt: boolean; fixed?: Callable }
   | { r: 'super'; pou: PouInfo }
-  | { r: 'lib'; ns?: string }
+  | { r: 'lib'; ns?: string; lib?: string }
 
 export interface Ctx {
   /** The function block or program whose instance is fr.self. */
@@ -273,7 +273,8 @@ export class Compiler {
   compile(files: SourceFile[]) {
     const system: SourceFile[] = [{ name: PRELUDE_NAME, text: PRELUDE }]
     // the TcUnit stand-in is only needed by projects that contain test suites
-    if (files.some(f => /\bfb_testsuite\b/i.test(f.text))) system.push({ name: TCUNIT_NAME, text: TCUNIT })
+    // (and not by one that brings the TcUnit library itself along as a library project)
+    if (files.some(f => /\bfb_testsuite\b/i.test(f.text)) && !files.some(f => f.library?.toLowerCase() === 'tcunit')) system.push({ name: TCUNIT_NAME, text: TCUNIT })
     // and the other libraries by the projects that mention one of their names
     for (const lib of librariesFor(files)) system.push({ name: lib.file, text: lib.text })
     this.files = [...system, ...files]
@@ -914,7 +915,28 @@ export class Compiler {
       }
     }
     if (d.ctorArgs?.length) this.err(loc, `Only a function block with an FB_init method takes values in brackets`)
+    // a BIT takes 0 and 1 as its start value
+    if (d.init?.k === 'expr' && v.type.k === 'bool' && d.type.k === 'name' && d.type.name === 'bit' && d.init.e.k === 'lit' && d.init.e.ty === 'anyint' && (Number(d.init.e.value) === 0 || Number(d.init.e.value) === 1)) {
+      const on = Number(d.init.e.value) === 1
+      return () => on
+    }
     if (d.init) return this.initOf(d.init, v.type, ctx)
+    // a variable of a subrange type starts at the lower limit: n : UINT(1..10) is 1
+    if (d.type.k === 'name' && d.type.lo && v.type.k === 'int') {
+      const lo = this.expr(d.type.lo, { ...ctx, noProbe: true })
+      if (lo.cv !== undefined && typeof lo.cv === 'number' && lo.cv !== 0) { const start = lo.cv; return () => start }
+    }
+    // and so does every element of an array of them
+    let inner: TypeRef = d.type, innerT: Type = v.type
+    while (inner.k === 'array' && innerT.k === 'array') { inner = inner.elem; innerT = innerT.elem }
+    if (d.type.k === 'array' && inner.k === 'name' && inner.lo && innerT.k === 'int') {
+      const lo = this.expr(inner.lo, { ...ctx, noProbe: true })
+      if (lo.cv !== undefined && typeof lo.cv === 'number' && lo.cv !== 0) {
+        const start = lo.cv, make = this.defaultOf(v.type)
+        const fill = (x: any): any => (Array.isArray(x) ? x.map(fill) : start)
+        return () => fill(make())
+      }
+    }
     return this.defaultOf(v.type)
   }
 
@@ -1793,7 +1815,7 @@ export class Compiler {
     if (value) { const { en, value: n } = value; this.use(ctx.file, en.file); return { r: 'val', t: en, get: () => n, cv: n, exact: true } }
     if (ns !== undefined) { this.err(loc, `The library ${this.nsRaw.get(ns)} has nothing called "${raw}"`); return this.bad() }
     if (isBuiltin(name)) return { r: 'builtin', name }
-    if (LIBS.has(name) || name === this.ownNs) return { r: 'lib' }
+    if (LIBS.has(name) || name === this.ownNs) return { r: 'lib', lib: name }
     // NULL: no pointer, no interface. The same as 0
     if (name === 'null') return { r: 'val', t: T.ANYINT, get: () => 0, cv: 0, exact: true }
     // a qualified-only global used without its list name gets a pointed message
@@ -1910,7 +1932,13 @@ export class Compiler {
         // Tc3_EventLogger.GVL.nLangId: the lists of a built-in library have no names of their own here
         if (o.ns === undefined && LIB_LISTS.has(name) && !this.gvlByName.has(this.key(name, ctx.file))) return { r: 'lib' }
         // SysFile.SysTypes.RTS_INVALID_HANDLE: a library named through the one that uses it
-        if (o.ns === undefined && LIBS.has(name)) return { r: 'lib' }
+        if (o.ns === undefined && LIBS.has(name)) return { r: 'lib', lib: name }
+        // IBaseLibrary.TYPE_INT: that library's own enumeration of the type classes can be used without its name
+        if (o.lib === 'ibaselibrary') {
+          const tc = this.enums.find(en => en.name === 'type_class' && en.file < this.systemFiles)
+          const m = tc?.members.get(name)
+          if (tc && m) return { r: 'val', t: tc, get: () => m.value, cv: m.value, exact: true }
+        }
         return this.resolveName(name, raw, { pou: null, call: null, file: ctx.file, noProbe: true }, nloc, o.ns)
       }
       case 'gvl': {
@@ -2684,7 +2712,9 @@ export class Compiler {
     const self = this
     const need = (fr: Frame): Ref => { const r = run(fr); if (!(r instanceof Ref)) self.fault(`${what} returned a reference that is not bound to a variable`); return r }
     const agg = this.isAggregate(t) ? this.copier(t) : null
-    return { r: 'val', t, exact: true, get: fr => need(fr).v, ref: need, set: agg ? (fr, x) => agg(need(fr).v, x) : (fr, x) => { need(fr).v = x }, callable: t.k === 'fb' }
+    // r REF= Find(…) and __ISVALIDREF(Find(…)) take what came back as it is: a call may return no reference
+    const slot = { get: (fr: Frame) => { const r = run(fr); return r instanceof Ref ? r : null }, set: () => { self.fault(`${what} gives a reference back. It cannot be bound to something else with REF=`) } }
+    return { r: 'val', t, exact: true, get: fr => need(fr).v, ref: need, slot, set: agg ? (fr, x) => agg(need(fr).v, x) : (fr, x) => { need(fr).v = x }, callable: t.k === 'fb' }
   }
 }
 

@@ -9,7 +9,7 @@ import { declared, isBuiltInName } from '../engine/libs'
 import { importFiles, type Incoming, type ProjectFile } from '../engine/loader'
 import { Plc } from '../engine/plc'
 import { locate, plcprojInfo, type PlcprojInfo } from '../engine/tcxml'
-import { readTests, runTests } from '../engine/tcunit'
+import { hasRealTcUnit, readTests, runTests } from '../engine/tcunit'
 import { formatValue, typeName } from '../engine/types'
 
 import { VERSION } from '../version'
@@ -114,11 +114,13 @@ const indexes = new Map<string, ReturnType<typeof libraryIndex>>()
 function addLibraries(p: Project, proj: string, given: string) {
   const own = plcprojInfo(readFileSync(proj, 'utf8'))
   p.namespace = own.namespace || undefined
-  const wanted = own.refs.filter(r => !isBuiltInLibrary(r.name))
-  if (!wanted.length) return
   const top = searchRoot(p.root, given)
   let index = indexes.get(top)
   if (!index) indexes.set(top, index = libraryIndex(top))
+  // TcUnit is open source: a repository that holds the library itself gets the real one, not FirstScan's stand-in
+  const real = (name: string) => name.toLowerCase() === 'tcunit' && index!.has('tcunit') && resolve(index!.get('tcunit')!.path) !== resolve(proj)
+  const wanted = own.refs.filter(r => !isBuiltInLibrary(r.name) || real(r.name))
+  if (!wanted.length) return
   const seen = new Set<string>([resolve(proj)])
   const queue = [...wanted]
   for (let i = 0; i < queue.length; i++) {
@@ -131,7 +133,7 @@ function addLibraries(p: Project, proj: string, given: string) {
     const r = projectFiles(hit.path, p.root)
     for (const f of r.files) p.files.push({ ...f, library: namespace })
     p.libraries.push({ name: ref.name, namespace, path: relative(p.root, hit.path).replace(/\\/g, '/'), files: r.files.length })
-    for (const next of hit.info.refs) if (!isBuiltInLibrary(next.name) && !queue.some(q => q.name.toLowerCase() === next.name.toLowerCase())) queue.push(next)
+    for (const next of hit.info.refs) if ((!isBuiltInLibrary(next.name) || real(next.name)) && !queue.some(q => q.name.toLowerCase() === next.name.toLowerCase())) queue.push(next)
   }
 }
 
@@ -280,7 +282,7 @@ export function cli(argv: string[], out: Out): number {
         results.push({ project: p.name, files: 0 })
         continue
       }
-      const plc = new Plc(p.files.map(f => ({ name: f.name + '.st', text: f.text, library: f.library })), { cycleMs, namespace: p.namespace })
+      const plc = new Plc(p.files.map(f => ({ name: f.name + '.st', text: f.text, library: f.library })), { cycleMs, namespace: p.namespace, projectName: p.name })
       // what is wrong in the project's own files, and what is wrong inside the libraries it refers to
       const inLibrary = (d: { file: number }) => p.files[d.file]?.library
       const mine = plc.diags.filter(d => !inLibrary(d))
@@ -371,7 +373,7 @@ export function cli(argv: string[], out: Out): number {
         continue
       }
       // test
-      if (!readTests(plc)) {
+      if (!hasRealTcUnit(plc) && !readTests(plc)) {
         if (!json) out.log(yellow('No tests found. A TcUnit suite is a function block that EXTENDS FB_TestSuite, called through TcUnit.RUN(). A test case of Tc3_PlcTestFramework is one that EXTENDS FB_TestCaseBase, with F_CallTestController() called in every cycle.'))
         res.tests = 0
         continue
@@ -394,11 +396,13 @@ export function cli(argv: string[], out: Out): number {
           if (!s.tests.length) out.log(dim('  no tests ran in this suite'))
         }
         if (plc.fault) out.log(`${res.fault.where}: ${red('fault')}: ${plc.fault.msg}`)
+        if (run.incomplete) out.log(yellow(run.incomplete))
         const passed = run.tests - run.failed - run.unfinished + run.suites.flatMap(s => s.tests).filter(t => t.failed && !t.finished).length
         const line = `${run.tests} test${run.tests === 1 ? '' : 's'}: ${passed} passed, ${run.failed} failed${run.unfinished ? `, ${run.unfinished} did not finish` : ''}`
-        out.log((run.failed || run.unfinished || plc.fault ? red(line) : green(line)) + dim(`  (${(plc.timeMs / 1000).toFixed(2)} s of PLC time)`))
+        out.log((run.failed || run.unfinished || run.incomplete || plc.fault ? red(line) : green(line)) + dim(`  (${(plc.timeMs / 1000).toFixed(2)} s of PLC time)`))
       }
-      if (run.failed || run.unfinished || plc.fault || run.tests === 0) exit = 1
+      if (run.incomplete) res.incomplete = run.incomplete
+      if (run.failed || run.unfinished || run.incomplete || plc.fault || run.tests === 0) exit = 1
     }
     if (json) out.log(JSON.stringify(projects.length === 1 ? results[0] : results, null, 2))
     void typeName

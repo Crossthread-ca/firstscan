@@ -533,7 +533,8 @@ class Parser {
         this.expectOp(close)
       }
     } else if (this.isOp('(')) {
-      // subrange: INT (0..100). Skip it; the base type is what matters here.
+      // subrange: INT (0..100). The base type is what matters here; the lower limit is kept, because a
+      // variable of the type starts there.
       let depth = 0, i = this.p, isRange = false
       for (; i < this.toks.length; i++) {
         const x = this.toks[i]
@@ -542,7 +543,11 @@ class Parser {
         else if (x.k === 'op' && x.v === '..' && depth === 1) isRange = true
         else if (x.k === 'eof' || (x.k === 'op' && x.v === ';')) break
       }
-      if (isRange) this.p = i + 1
+      if (isRange) {
+        const end = i + 1
+        try { this.p++; const lo = this.parseExpr(); if (this.isOp('..')) ref.lo = lo } catch { /* a limit that cannot be read is left out */ }
+        this.p = end
+      }
     }
     ref.loc = this.span(this.loc(t))
     return ref

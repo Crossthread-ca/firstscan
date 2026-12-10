@@ -7,7 +7,7 @@ import { netOf, useNet, type Net } from './libs/tcpip'
 import { busOf, moveBus, type EtherCatBus } from './libs/ethercat'
 import { eventsOf, moveEvents, useEvents, type EventLog } from './libs/eventlogger'
 import { filesOf, moveFiles, useFiles, type Files } from './libs/sysfile'
-import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
+import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type StringType, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
 export interface LogEntry { cycle: number; timeMs: number; level: 'hint' | 'warn' | 'error'; msg: string }
@@ -43,6 +43,8 @@ export interface PlcOptions {
   events?: EventLog
   /** The files the program reads and writes (new Files()). Give two PLCs the same one and they share them. */
   disk?: Files
+  /** The project's name, as TwinCAT_SystemInfoVarList._AppInfo.ProjectName gives it. Default: FirstScan. */
+  projectName?: string
   /** The project's own library name, for code that writes it before its own names (MyLib.FB_X). */
   namespace?: string
 }
@@ -65,6 +67,7 @@ export class Plc {
   io: IoPoint[] = []
   probes: InlineProbe[] = []
   private taskInfo: Obj | null = null
+  private projectName = ''
   private preScan: Callable[] = []
   /** During an online change: which old struct, array or instance became which new one. */
   private moved = new Map<any, any>()
@@ -88,6 +91,7 @@ export class Plc {
     if (opts.mqtt) useBroker(c, opts.mqtt)
     if (opts.events) useEvents(c, opts.events)
     if (opts.disk) useFiles(c, opts.disk)
+    this.projectName = opts.projectName ?? ''
     c.ownNs = (opts.namespace ?? '').toLowerCase()
     try {
       c.compile(files)
@@ -141,6 +145,53 @@ export class Plc {
     this.preScan = [...this.c.funcs.values()].filter(f => f.system && f.name.startsWith('__fs_prescan') && f.fn?.body).map(f => f.fn!)
     this.roots = null
     this.writeTaskInfo()
+    const app = this.c.gvls.find(g => g.system && g.byName.has('_appinfo'))?.store._appinfo
+    if (app && this.projectName) app.projectname = this.projectName.slice(0, 63)
+    try { this.writeInstancePaths(app?.projectname ?? '') } catch (e) { this.setFault(e) }
+  }
+
+  /**
+   * A STRING marked {attribute 'instance-path'} holds the path of the function block instance it
+   * is in, with the project's name in front: 'Line1.MAIN.fbPump'. It is written once everything
+   * is set up, so FB_init does not see it yet.
+   */
+  private writeInstancePaths(project: string) {
+    const marked = (v: VarInfo) => v.type.k === 'string' && !v.byRef && v.decl.attrs.some(a => /'instance-path'/i.test(a))
+    if (![...this.c.pous.values()].some(p => p.allVars.some(marked))) return
+    const memo = new Map<Type, boolean>()
+    // can a value of this type have such a variable somewhere inside it?
+    const holds = (t: Type): boolean => {
+      const known = memo.get(t)
+      if (known !== undefined) return known
+      memo.set(t, false)
+      const yes = t.k === 'fb' ? t.pou.allVars.some(v => marked(v) || (!v.byRef && holds(v.type)))
+        : t.k === 'struct' ? t.fields.some(f => holds(f.type))
+        : t.k === 'array' ? holds(t.elem) : false
+      memo.set(t, yes)
+      return yes
+    }
+    const walk = (value: any, t: Type, path: string, depth: number) => {
+      if (value === null || typeof value !== 'object' || depth > 24 || !holds(t)) return
+      if (t.k === 'array' && Array.isArray(value)) {
+        const one = t.dims.length === 1
+        for (let i = 0; i < value.length; i++) walk(value[i], t.elem, one ? `${path}[${t.dims[0].lo + i}]` : `${path}[${i}]`, depth + 1)
+      } else if (t.k === 'struct') {
+        for (const f of t.fields) walk(value[f.name], f.type, `${path}.${f.raw}`, depth + 1)
+      } else if (t.k === 'fb') {
+        // the instance's own type decides: it may be a block that extends the declared one
+        const pou: PouInfo = value.$t ?? t.pou
+        for (const v of pou.allVars) {
+          if (marked(v)) value[v.key] = path.slice(0, (v.type as StringType).len)
+          else if (!v.byRef) walk(value[v.key], v.type, `${path}.${v.raw}`, depth + 1)
+        }
+      }
+    }
+    const front = project ? `${project}.` : ''
+    for (const p of this.c.pous.values()) {
+      if (p.kind !== 'program' || !p.inst) continue
+      for (const v of p.allVars) if (!v.byRef) walk(p.inst[v.key], v.type, `${front}${p.raw}.${v.raw}`, 0)
+    }
+    for (const g of this.c.gvls) for (const v of g.vars) walk(g.store?.[v.key], v.type, `${front}${g.raw ? g.raw + '.' : ''}${v.raw}`, 0)
   }
 
   private writeTaskInfo() {

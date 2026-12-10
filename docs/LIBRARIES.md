@@ -21,16 +21,16 @@ matter: FirstScan compiles them together with your project. See [Library project
 | --- | --- |
 | Timers | `TON`, `TOF`, `TP`, `LTON`, `LTOF`, `LTP` |
 | Edges, counters, flip-flops | `R_TRIG`, `F_TRIG`, `CTU`, `CTD`, `CTUD`, `SR`, `RS` |
-| Strings | `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`, `INSERT`, `DELETE`, `REPLACE`, `FIND`, `LEN2` |
+| Strings | `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`, `INSERT`, `DELETE`, `REPLACE`, `FIND`, `LEN2`, and the same for `WSTRING`: `WLEN`, `WLEFT`, `WRIGHT`, `WMID`, `WCONCAT`, `WINSERT`, `WDELETE`, `WREPLACE`, `WFIND` |
 | Maths | `ABS`, `SQRT`, `LN`, `LOG`, `EXP`, `EXPT`, `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `TRUNC`, `FLOOR`, `FRAC`, `LMOD`, `LTRUNC`, `MODABS`, `MODTURNS` |
 | Selection and bits | `MIN`, `MAX`, `LIMIT`, `SEL`, `MUX`, `SHL`, `SHR`, `ROL`, `ROR` |
 | Conversions | every `X_TO_Y` and `TO_Y` between the elementary types |
 | Numbers as text | `BYTE_`, `WORD_`, `DWORD_` and `LWORD_TO_HEXSTR`, `_DECSTR`, `_BINSTR`, `_OCTSTR`; `LREAL_TO_FMTSTR`; `F_ToUCase`, `F_ToLCase`, `F_LTrim`, `F_RTrim` |
-| The task | `_TaskInfo`, `GETCURTASKINDEX`, `GETCURTASKINDEXEX`, `TIME()`, `LTIME()` |
+| The task and the project | `_TaskInfo`, `_AppInfo` (both also as `TwinCAT_SystemInfoVarList.…`), `GETCURTASKINDEX`, `GETCURTASKINDEXEX`, `GETCPUCOUNTER`, `GETCPUACCOUNT`, `TIME()`, `LTIME()`. The counters give the PLC's own time, which stands still within a cycle |
 | Messages | `ADSLOGSTR`, `ADSLOGDINT`, `ADSLOGLREAL` (they go to the Messages list) |
 | Time stamps | `F_GetSystemTime`, `FILETIME64_TO_DT`, `DT_TO_FILETIME64`, `F_GetActualDcTime64`, `F_GetCurDcTaskTime64` |
 | Memory | `MEMCPY`, `MEMSET`, `MEMMOVE`, `MEMCMP`, `ADR`, `SIZEOF`, `__NEW`, `__DELETE` (see [Memory and pointers](#memory-and-pointers)) |
-| What the compiler brings | `ANY` inputs with `__SYSTEM.TYPE_CLASS` (also as `IBaseLibrary.TypeClass`), `ANY_TO_<type>`, `ARRAY[*]` with `LOWER_BOUND` and `UPPER_BOUND`, `__VARINFO` and `__SYSTEM.VAR_INFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`, `__SYSTEM.IQueryInterface`, `NULL` |
+| What the compiler brings | `ANY` inputs with `__SYSTEM.TYPE_CLASS` (also as `IBaseLibrary.TypeClass`), `ANY_INT`, `ANY_REAL`, `ANY_NUM`, `ANY_BIT`, `ANY_DATE` and `ANY_STRING` inputs, the attribute `'instance-path'`, subrange types such as `UINT(1..10)` (a variable starts at the lower limit; the range is not checked while running), `ANY_TO_<type>`, `ARRAY[*]` with `LOWER_BOUND` and `UPPER_BOUND`, `__VARINFO` and `__SYSTEM.VAR_INFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`, `__SYSTEM.IQueryInterface`, `NULL` |
 | TwinCAT objects | `ITcUnknown`, `GUID`, `IID`, `CLSID` (the three methods of `ITcUnknown` are there to be implemented; nothing is counted or looked up) |
 | Characters | `F_ToCHR`, `F_ToASC` |
 | Library versions | `ST_LibVersion`, `F_CmpLibVersion` |
@@ -43,11 +43,11 @@ matter: FirstScan compiles them together with your project. See [Library project
 | Formatted text | `FB_FormatString` with `F_BOOL`, `F_BYTE`, `F_WORD`, `F_DWORD`, `F_LWORD`, `F_SINT`, `F_INT`, `F_DINT`, `F_LINT`, `F_USINT`, `F_UINT`, `F_UDINT`, `F_ULINT`, `F_REAL`, `F_LREAL`, `F_STRING`; `T_Arg`, `E_ArgType` |
 | The clock | `NT_GetTime`, `NT_SetLocalTime`, `FB_LocalSystemTime`, `GETSYSTEMTIME`, `RTC`, `RTC_EX`, `RTC_EX2` |
 | Time zones | `ST_TimeZoneInformation`, `FB_GetTimeZoneInformation`, `FB_SetTimeZoneInformation`, `FB_TzSpecificLocalTimeToSystemTime`, `FB_SystemTimeToTzSpecificLocalTime` |
-| Distributed clock time | `SYSTEMTIME_TO_DCTIME64`, `DCTIME64_TO_SYSTEMTIME`, `F_GetCurDcTickTime64` |
+| Distributed clock time | `SYSTEMTIME_TO_DCTIME64`, `DCTIME64_TO_SYSTEMTIME`, `DCTIME64_TO_STRING`, `STRING_TO_DCTIME64`, `F_GetCurDcTickTime64` |
 | Date and time conversions | `SYSTEMTIME_TO_DT`, `DT_TO_SYSTEMTIME`, `SYSTEMTIME_TO_STRING`, `STRING_TO_SYSTEMTIME`, `SYSTEMTIME_TO_FILETIME`, `FILETIME_TO_SYSTEMTIME`, `SYSTEMTIME_TO_FILETIME64`, `FILETIME64_TO_SYSTEMTIME`, `FILETIME_TO_DT`, `DT_TO_FILETIME`, `TIME_TO_OTSTRUCT`, `OTSTRUCT_TO_TIME` |
 | The calendar | `F_GetDayOfWeek`, `F_GetWeekOfTheYear`, `F_GetDOYOfYearMonthDay`, `F_GetMaxMonthDays`, `F_YearIsLeapYear` |
 | A queue of strings | `FB_StringRingBuffer` (`A_AddTail`, `A_GetHead`, `A_RemoveHead`, `A_Reset`) |
-| Bytes | `FB_MemRingBuffer`, `FB_MemBufferSplit`, `E_EnumCmdType`, `DATA_TO_HEXSTR`, `STRNCPY`, `WSTRING_TO_STRING2`, `STRING_TO_WSTRING2` |
+| Bytes | `FB_MemRingBuffer`, `FB_MemBufferSplit`, `E_EnumCmdType`, `DATA_TO_HEXSTR`, `STRNCPY`, `MAXSTRING_TO_BYTEARR`, `BYTEARR_TO_MAXSTRING`, `WSTRING_TO_STRING2`, `STRING_TO_WSTRING2` |
 | Control | `FB_BasicPID` |
 | Measuring | `PROFILER` |
 | Numbers | `BCD_TO_DEC`, `DEC_TO_BCD`, `HOST_TO_BE16`, `HOST_TO_BE32`, `BE16_TO_HOST`, `BE32_TO_HOST`, `DEG_TO_RAD`, `RAD_TO_DEG` |
@@ -85,8 +85,11 @@ How these differ from the originals:
 
 `AXIS_REF`, `MC_Power`, `MC_Reset`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
 `MC_MoveAdditive`, `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog`, `MC_SetPosition`,
-`MC_ReadActualPosition`, `MC_ReadActualVelocity`, `MC_ReadAxisError`, `MC_ReadStatus`, with their
+`MC_ReadActualPosition`, `MC_ReadActualVelocity`, `MC_ReadAxisError`, `MC_ReadStatus`,
+`MC_MoveModulo`, `MC_TorqueControl`, `MC_ReadParameter`, `MC_ReadBoolParameter`, `MC_WriteParameter`,
+`MC_WriteBoolParameter`, `MC_ReadDriveAddress`, and `FB_SoEReset` of Tc2_MC2_Drive, with their
 types (`MC_Direction`, `MC_BufferMode`, `MC_HomingMode`, `E_JogMode`, `MC_AxisStates`,
+`MC_AxisParameter`, `E_ReadMode`, `ST_DriveAddress`, `ST_TorqueControlOptions`,
 `ST_AxisStatus`, `NCTOPLC_AXIS_REF`, `PLCTONC_AXIS_REF`, `ST_MoveOptions` and the other option
 structures) and `DEFAULT_HOME_POSITION`.
 
@@ -120,8 +123,21 @@ What the simulated axis is, and is not:
   `MC_Stop`, homing), `16#4B06` a value is not allowed, `16#4B05` no direction for a continuous
   move, `16#4B0A` homing could not start.
 
-Not there: coupling and cams (`MC_GearIn`, `MC_CamIn` …), `MC_MoveModulo`, `MC_TouchProbe`,
-superposition, reading and writing NC parameters, software limits.
+- **`MC_MoveModulo`** takes one turn as 360 and follows the examples in Beckhoff's notes on modulo
+  positioning: the positive or negative way round, full turns on top for a target of 360 or more,
+  the shortest way, no motion when the axis is there already. There is no modulo tolerance window,
+  and the turn cannot be set to another length.
+- **Axis parameters.** `MC_ReadParameter` answers for what the simulated axis has: positions,
+  velocities, the limits in `Axis.Simulation`. A parameter that was written with `MC_WriteParameter`
+  reads back as written. Every other parameter reads as 0: there is no NC behind it.
+- **`MC_TorqueControl` does not control a torque.** The simulated axis has no load and no motor. The
+  axis runs at the velocity limit in the direction of the torque, and `InTorque` comes after the
+  time the ramp would take. It is there so that code which uses the block compiles and moves.
+- **`FB_SoEReset`** does to the simulated axis what `MC_Reset` does. `MC_ReadDriveAddress` reports
+  a simulated encoder on a continuous axis.
+
+Not there: coupling and cams (`MC_GearIn`, `MC_CamIn` …), `MC_TouchProbe`, superposition, software
+limits, and the rest of Tc2_MC2_Drive.
 
 ## Tc3_JsonXml: JSON and XML
 
@@ -250,7 +266,8 @@ with `plc.net.hostConnect(8883, { identity: 'line1', key: 's3cret' })`.
 `FB_EcSetMasterState`, `FB_EcReqMasterState`, `FB_EcGetSlaveCount`, `FB_EcGetAllSlaveStates`,
 `FB_EcGetConfSlaves`, `FB_EcGetSlaveIdentity`, `FB_EcGetSlaveCrcError`, `FB_EcGetAllSlaveCrcErrors`,
 `FB_EcCoeSdoRead`, `FB_EcCoeSdoReadEx`, `FB_EcCoeSdoWrite`, `FB_EcCoeSdoWriteEx`, `F_CheckVendorId`,
-with `ST_EcSlaveState`, `ST_EcSlaveIdentity`, `ST_EcSlaveConfigData`, `ST_EcCrcError`,
+`F_ConvStateToString`, `F_ConvSlaveStateToString`, `F_ConvProductCodeToString` (EL, EK and EP
+terminals by name, others as a number), with `ST_EcSlaveState`, `ST_EcSlaveIdentity`, `ST_EcSlaveConfigData`, `ST_EcCrcError`,
 `EC_MAX_SLAVES` and the `EC_DEVICE_STATE_…` and `EC_LINK_STATE_…` constants.
 
 There is no fieldbus. Every simulated PLC has a bus that is the way a program hopes to find it: the
@@ -324,6 +341,9 @@ size.
   copied into an array of bytes and back.
 - A pointer can be moved: from element to element of an array (`p + SIZEOF(INT)`, `p[i]`), and byte
   by byte through one string, number or structure (`pByte := ADR(sText) + 3`).
+- A pointer to a structure can be used as a pointer to a structure that lies inside it: the one it
+  begins with, or the next of several that lie one after the other (`p + SIZEOF(ST_Unit)`). What is
+  written through it lands in that member.
 - `ADR(x)` can be kept in a `ULINT` or `PVOID` to tell two things apart. The number is not a real
   address, and a number cannot be turned back into a pointer.
 - `__NEW` and `__DELETE` make and free elementary values, structures and arrays of them, not function
@@ -363,11 +383,75 @@ library Core  ../libs/Core/Core.plcproj, 31 files
 This is how projects built on [TcOpen](https://github.com/TcOpenGroup/TcOpen) compile and run. In the
 playground only one project is read; library projects are a feature of the command line.
 
-## TcUnit
+## Data types of the TwinCAT project
 
-`FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`, `TEST_FINISHED_NAMED`, `RUN`,
-`RUN_IN_SEQUENCE`, `AssertTrue`, `AssertFalse` and `AssertEquals_<TYPE>`: enough to run test suites
-written for [TcUnit](https://tcunit.org) with `firstscan test`.
+Some types a PLC project uses are declared nowhere in it: the structure a terminal generated
+(`MDP5001_300_C38DD20B`), the structures of an OPC UA client device. TwinCAT keeps them in the I/O
+configuration, in the `.xti` files and the `.tsproj`. `firstscan check`, `run` and `test` read them
+from there, from the folder with the `.tsproj` (the PLC project's own, or up to two above it), and
+add the ones the project mentions and does not declare:
+
+```console
+$ firstscan check ./PLC
+3 data types that the TwinCAT project keeps outside the PLC (made by terminals and devices) were read from its I/O configuration: …
+```
+
+A member that is one `BIT` in TwinCAT is a `BOOL` here, so such a structure has the right members
+and not the right size in bytes. Types that carry a library's namespace, function blocks and event
+classes are not read this way.
+
+## Tests: TcUnit and Tc3_PlcTestFramework
+
+`firstscan test` runs both kinds.
+
+**TcUnit.** `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`, `TEST_FINISHED_NAMED`, `RUN`,
+`RUN_IN_SEQUENCE`, `AssertTrue`, `AssertFalse` and `AssertEquals_<TYPE>`: a stand-in with enough
+to run test suites written for [TcUnit](https://tcunit.org).
+
+A repository that holds the TcUnit library itself, as a library project, gets the real one: it is
+compiled like any other [library project](#library-projects), it reports as it does in TwinCAT, and
+`firstscan test` reads the results from its messages. TcUnit's own verification project runs this
+way. Of the 207 messages its verifier program expects or rules out that were checked, 200 come out
+as expected; the other seven hold 64-bit values above 2^53, which FirstScan does not keep exactly.
+One of its tests fills a ten-byte buffer and TcUnit then writes one byte past it; FirstScan stops
+there with a fault, where a real PLC overwrites what lies behind the buffer.
+
+**Tc3_PlcTestFramework** (Beckhoff's TwinCAT 3 Test Framework, TF1140). `FB_TestCaseBase` with
+`Assert`, `AssertTrue`, `AssertFalse`, `AssertEqual`, `AssertNotEqual`, `AssertAbsEqual`,
+`AssertRelEqual`, `AssertContains`, `AssertIsGreaterThan`, `AssertIsGreaterThanOrEqualTo`,
+`AssertIsLessThan`, `AssertIsLessThanOrEqualTo`, `AssertIsInRange`, `AssertIsNull`,
+`AssertIsNotNull`, `Succeed`, `CleanUp`, `GetCurrentStep`, `GoToStep`, `IncStep`, `IncStepIf`,
+`IsRelEqual`; `FB_TestCaseBasePrep` and `FB_TestPrepBase` for preparation steps; and
+`F_CallTestController`.
+
+- A test case runs cycle after cycle until `Succeed()`, a failed assert or its time-out. The test
+  cases run one after the other, in the order they are declared.
+- The attributes `Name`, `Timeout`, `Owner` and `Category` are read; test cases are listed under
+  their category.
+- In TwinCAT a test client on the PC starts the test cases and collects the results. Here they
+  start by themselves and `firstscan test` prints the results. There are no JUnit or HTML reports.
+- The manual names the library's three settings (`MaxTestCaseCount`, `DefaultTimeout`,
+  `DefaultOwner`) and gives no values. FirstScan's are 1024, 30 seconds and an empty owner.
+- `AssertEqual` compares two variables of any type, so both have to be of the same type: an `INT`
+  4 and a `UINT` 4 are not equal.
+
+## SysFile: files in memory
+
+`SysFileOpen`, `SysFileClose`, `SysFileRead`, `SysFileWrite`, `SysFileDelete`, `SysFileRename`,
+`SysFileCopy`, `SysFileGetSize`, `SysFileGetSizeByHandle`, `SysFileGetPos`, `SysFileSetPos`,
+`SysFileEOF`, `SysFileFlush`, `SysFileTruncate`, `ACCESS_MODE`, the types `RTS_IEC_HANDLE`,
+`RTS_IEC_RESULT`, `RTS_IEC_SIZE`, `RTS_INVALID_HANDLE`, and the general error numbers of CmpErrors
+(`ERR_OK`, `ERR_FAILED`, `ERR_NO_OBJECT`, `ERR_INVALID_HANDLE` …). The interface is the one in the
+public CODESYS library documentation.
+
+- **The files are not on your disk.** Each PLC has a small file system in memory. From TypeScript it
+  is `plc.disk`: `plc.disk.write('recipe.txt', 'speed=40')` before a run, `plc.disk.text('log.csv')`
+  after it, `plc.disk.list()`. Two PLCs given the same `new Files()` share their files.
+- The files stay through a reset of the PLC, as on a disk; what was open is closed.
+- A handle and a size are numbers here. CODESYS declares both as `POINTER TO BYTE`.
+- `SysDir` is known as a name (`SysDir.CmpErrors.Errors.ERR_OK`); its directory functions are not
+  there. Every path is just a name: a file can be written to `logs/a.csv` without the folder.
+- The file blocks of Tc2_System (`FB_FileOpen` …) are a different interface and are not there yet.
 
 ## Not included
 
@@ -377,16 +461,15 @@ When a project uses a block FirstScan does not have, the message says which libr
 Unknown type "FB_CTRL_PID". It belongs to Beckhoff's Tc2_ControllerToolbox (TF4100, controller toolbox) library, which FirstScan does not include
 ```
 
-The larger ones that are missing: the controller toolbox (Tc2_ControllerToolbox), the drive library
-(Tc2_MC2_Drive) and the motion blocks for parameters, modulo moves and torque, building automation
-(TF8040), Modbus, serial communication, OPC UA, and the file and ADS blocks of Tc2_System
-(`FB_FileOpen`, `ADSREAD` …).
+The larger ones that are missing: the controller toolbox (Tc2_ControllerToolbox), most of the drive
+library (Tc2_MC2_Drive), building automation (TF8040), Modbus, serial communication, OPC UA, and
+the file and ADS blocks of Tc2_System (`FB_FileOpen`, `ADSREAD` …).
 
 ## Adding to a library
 
 The libraries are in `src/engine/libs/`. Most of each is Structured Text in a string
 (`utilities.ts`, `mc2.ts`, `json.ts`, `xml.ts`, `mqtt.ts`, `tcpip.ts`, `ethercat.ts`,
-`eventlogger.ts`), compiled together with a project when
+`eventlogger.ts`, `testframework.ts`, `sysfile.ts`), compiled together with a project when
 the project mentions one of the library's names. What Structured Text cannot do here, such as
 formatting, the calendar, a JSON parser or the simulated broker and network, is TypeScript next to
 it (`natives.ts` and the same files).

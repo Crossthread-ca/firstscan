@@ -45,7 +45,9 @@ FB_Tests
 
 `check` reports errors the way TwinCAT's error list names them (object, declaration or implementation,
 line). `test` runs unit tests written for [TcUnit](https://tcunit.org): function blocks that extend
-`FB_TestSuite`, with `TEST`, `TEST_FINISHED` and the `AssertEquals_*` methods. Every command exits with
+`FB_TestSuite`, with `TEST`, `TEST_FINISHED` and the `AssertEquals_*` methods. It also runs test
+cases written for Beckhoff's own test framework (Tc3_PlcTestFramework): function blocks that extend
+`FB_TestCaseBase`. Every command exits with
 code 1 when something is wrong and can print JSON (`--json`), so it fits into any build pipeline.
 Time is simulated, so a test that waits ten seconds for a timer finishes in milliseconds.
 
@@ -190,7 +192,13 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 ![Motion in the playground: an axis moving there and back, position and velocity in the scope](docs/motion.png)
 
 - A TcUnit-compatible test library: `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`,
-  `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`
+  `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`. A repository that
+  holds the TcUnit library itself runs the real one
+- Beckhoff's test framework (Tc3_PlcTestFramework, TF1140): `FB_TestCaseBase` with its asserts,
+  preparation steps, `F_CallTestController`
+- Files: the `SysFile` functions on a file system in memory that the code around the PLC can read
+  and fill
+- The types that terminals and devices generate, read from the TwinCAT project's I/O configuration
 
 Not supported yet:
 
@@ -198,22 +206,33 @@ Not supported yet:
 - A `UNION` that overlays its members (they are kept separate), turning a number into a pointer
 - Real connections: the MQTT broker, the network of the socket blocks, the EtherCAT bus and the event
   logger are simulated inside the PLC. With TLS nothing is encrypted and no certificate is read
-- The controller toolbox, the drive library, building automation, Modbus, files and the ADS blocks.
-  The message for an unknown block says which library it belongs to
-- In motion: coupling and cams, jerk-limited and blended moves, following error, reading parameters,
-  modulo moves, torque control
+- The controller toolbox, most of the drive library, building automation, Modbus, OPC UA, the file
+  blocks of Tc2_System (`FB_FileOpen` …) and the ADS blocks. The message for an unknown block says
+  which library it belongs to
+- In motion: coupling and cams, jerk-limited and blended moves, following error. The torque block
+  moves the axis and controls no torque; an NC parameter the simulated axis does not have reads as 0
 - Several tasks
 - 64-bit whole numbers are exact only up to 2^53
 
 Measured against real code: ten public repositories (Beckhoff's samples, TcUnit, TcOpen) hold 97 PLC
-projects. 68 of them compile without an error, and the 63 of those that have a program all run 300
-cycles without a fault. Among them are Beckhoff's samples for JSON and XML, MQTT 3 and 5, TCP/IP with
-and without TLS, and the event logger, compiled as they are. Those that come in pairs were run
-against each other: the TCP client and server exchange their messages, the MQTT 5 request gets its
-response, the event listener hears what the publisher sends. 24 of the 42 projects of the TcOpen framework that build on its library
-projects compile too. The other 29 mostly need the drive and torque blocks of motion, building
-automation, OPC UA, or event classes that are not in their repository. `scripts/corpus-compile.ts`
-repeats the measurement.
+projects. 90 of them compile without an error. 83 of those have a program; 82 run 300 cycles without
+a fault, and one stops (see TcUnit below). Among them are Beckhoff's samples for JSON and XML, MQTT 3
+and 5, TCP/IP with and without TLS, the event logger, the power measurement terminals and the test
+framework, compiled as they are. Those that come in pairs were run against each other: the TCP
+client and server exchange their messages, the MQTT 5 request gets its response, the event listener
+hears what the publisher sends. 41 of the 43 projects that build on library projects in their
+repository compile, most of them on the TcOpen framework.
+
+TcUnit itself compiles, and so does its verification project, which then runs on the real TcUnit
+library. Of the 207 messages TcUnit's verifier program expects or rules out that were checked, 200
+come out as expected; the other seven hold 64-bit values above 2^53. One test of that project makes
+TcUnit write one byte past a ten-byte buffer. FirstScan stops there with a fault, so the comparison
+was made with that one test left out.
+
+The seven projects that do not compile: two for building automation (TF8040, about 6,200 errors),
+the OPC UA client sample, an event logger sample whose event class comes with TwinCAT and is not in
+the repository, and three TcOpen projects that are broken as published (two call a method on a type,
+one has an unfinished statement). `scripts/corpus-compile.ts` repeats the measurement.
 
 Two deliberate differences from a real controller:
 
@@ -245,7 +264,7 @@ replacement for testing on the real controller before a machine moves.
   bridge from the broker and the network to real ones
 - Library projects in the playground, not only on the command line
 - Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
-- A `UNION` that overlays its members, the array asserts of TcUnit
+- A `UNION` that overlays its members, the array asserts of TcUnit in the stand-in
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
   instead of polling
 - Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy

@@ -3,8 +3,18 @@
 // but only when the project mentions one of the library's names: a project that uses no
 // motion blocks does not pay for the motion library.
 
+import { JSON_LIB } from './json'
 import { MC2 } from './mc2'
+import { MQTT_LIB } from './mqtt'
+import { TCPIP_LIB } from './tcpip'
+import { XML_LIB } from './xml'
+import { ETHERCAT_LIB } from './ethercat'
+import { EVENT_LIB } from './eventlogger'
+import { OPCUA_LIB } from './opcua'
+import { SYSFILE_LIB } from './sysfile'
+import { TESTFW_LIB } from './testframework'
 import { UTILITIES } from './utilities'
+import { PRELUDE } from '../prelude'
 
 export interface Library {
   /** Shown as the file name in messages about the library itself. */
@@ -21,7 +31,7 @@ export interface Library {
 }
 
 /** The names a piece of library source declares: blocks, functions, types, enum members, globals. */
-function declared(text: string): Map<string, string> {
+export function declared(text: string): Map<string, string> {
   const names = new Map<string, string>()
   const add = (n: string) => { if (!n.startsWith('_')) names.set(n.toLowerCase(), n) }
   for (const m of text.matchAll(/^\s*(?:FUNCTION_BLOCK|FUNCTION|TYPE|INTERFACE)\s+([A-Za-z_]\w*)/gim)) add(m[1])
@@ -37,9 +47,29 @@ function library(file: string, covers: string[], text: string, needs: Library[] 
 }
 
 const utilities = library('(Tc2_Utilities)', ['Tc2_System', 'Tc2_Utilities', 'Tc3_Module'], UTILITIES)
-const mc2 = library('(Tc2_MC2)', ['Tc2_MC2'], MC2)
+const mc2 = library('(Tc2_MC2)', ['Tc2_MC2', 'Tc2_MC2_Drive'], MC2)
+const json = library('(Tc3_JsonXml)', ['Tc3_JsonXml'], JSON_LIB)
+const mqtt = library('(Tc3_IotBase)', ['Tc3_IotBase'], MQTT_LIB)
+const tcpip = library('(Tc2_TcpIp)', ['Tc2_TcpIp'], TCPIP_LIB)
+const xml = library('(Tc3_JsonXml, XML)', ['Tc3_JsonXml'], XML_LIB)
+const ethercat = library('(Tc2_EtherCAT)', ['Tc2_EtherCAT'], ETHERCAT_LIB)
+const events = library('(Tc3_EventLogger)', ['Tc3_EventLogger'], EVENT_LIB)
 
-export const LIBRARIES: Library[] = [utilities, mc2]
+const testfw = library('(Tc3_PlcTestFramework)', ['Tc3_PlcTestFramework'], TESTFW_LIB)
+
+const sysfile = library('(SysFile)', ['SysFile', 'SysTypes', 'CmpErrors'], SYSFILE_LIB)
+
+const opcua = library('(Tc3_PLCopen_OpcUa)', ['Tc3_PLCopen_OpcUa'], OPCUA_LIB)
+
+export const LIBRARIES: Library[] = [utilities, mc2, json, mqtt, tcpip, xml, ethercat, events, testfw, sysfile, opcua]
+
+const preludeNames = new Set(declared(PRELUDE).keys())
+
+/** Is this the name of something FirstScan has built in: a standard block or type, or one of a library? */
+export function isBuiltInName(name: string): boolean {
+  const n = name.toLowerCase()
+  return preludeNames.has(n) || LIBRARIES.some(l => l.names.has(n))
+}
 
 /** The libraries a project needs, in the order they have to be compiled. */
 export function librariesFor(files: { text: string }[]): Library[] {

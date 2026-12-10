@@ -45,9 +45,18 @@ FB_Tests
 
 `check` reports errors the way TwinCAT's error list names them (object, declaration or implementation,
 line). `test` runs unit tests written for [TcUnit](https://tcunit.org): function blocks that extend
-`FB_TestSuite`, with `TEST`, `TEST_FINISHED` and the `AssertEquals_*` methods. Every command exits with
+`FB_TestSuite`, with `TEST`, `TEST_FINISHED` and the `AssertEquals_*` methods. It also runs test
+cases written for Beckhoff's own test framework (Tc3_PlcTestFramework): function blocks that extend
+`FB_TestCaseBase`. Every command exits with
 code 1 when something is wrong and can print JSON (`--json`), so it fits into any build pipeline.
 Time is simulated, so a test that waits ten seconds for a timer finishes in milliseconds.
+
+A project that uses libraries which are projects themselves (your own, or open-source ones such as
+[TcOpen](https://github.com/TcOpenGroup/TcOpen)) is compiled together with them: the command reads the
+library references in the `.plcproj` and finds those projects in the same repository.
+[More about that](docs/LIBRARIES.md#library-projects). It also reads the event classes of the TwinCAT
+project (from the `.tsproj` and `.tmc` files), so code that sends `TC_EVENTS.<class>.<event>` compiles
+and its messages come with their texts.
 
 ## Gateway
 
@@ -151,6 +160,9 @@ or add them to a TwinCAT project with *Add > Existing Item*.
 - Programs, function blocks, functions, methods, properties, actions, interfaces
 - `EXTENDS`, `IMPLEMENTS`, `ABSTRACT`, `THIS^`, `SUPER^`, `FB_init`
 - Structs, enums, arrays, strings, pointers, references, `VAR_IN_OUT`
+- Memory as bytes, laid out as TwinCAT lays it out: `MEMCPY`, `MEMSET`, `MEMCMP`, pointers that step
+  through an array or through the bytes of one variable, `__NEW` and `__DELETE`
+- `ANY` inputs, `ARRAY[*]`, `__VARINFO`, `__QUERYINTERFACE`, `__QUERYPOINTER`, `__ISVALIDREF`
 - Whole numbers that wrap at their real width; `REAL` at single precision
 - `TON`, `TOF`, `TP`, `R_TRIG`, `F_TRIG`, `CTU`, `CTD`, `CTUD`, `SR`, `RS` and their `LTIME` variants
 - The standard maths, selection, bit-shift, string and conversion functions
@@ -163,28 +175,68 @@ or add them to a TwinCAT project with *Add > Existing Item*.
   - Tc2_MC2: motion on a simulated axis. `MC_Power`, `MC_Home`, `MC_MoveAbsolute`, `MC_MoveRelative`,
     `MC_MoveVelocity`, `MC_Stop`, `MC_Halt`, `MC_Jog` and the reading blocks move an `AXIS_REF` with a
     trapezoidal profile, without a drive or the NC
+  - Tc3_JsonXml: JSON and XML. `FB_JsonSaxWriter`, `FB_JsonSaxReader`, `FB_JsonDomParser`,
+    `FB_JsonReadWriteDataType` (a structure as JSON and back) and `FB_XmlDomParser`
+  - Tc3_IotBase: MQTT 3 and MQTT 5. `FB_IotMqttClient` and `FB_IotMqtt5Client` with their message
+    queues, against a broker inside the simulated PLC, so a program can publish and subscribe, ask
+    and answer, with no network
+  - Tc2_TcpIp: TCP and UDP sockets, also with TLS, on a simulated network that two PLCs, or a test,
+    can share
+  - Tc2_EtherCAT: slave and master states and CoE parameters on a simulated bus. It runs by default;
+    a test can pull a cable and see what the program does
+  - Tc3_EventLogger: messages and alarms (`FB_TcMessage`, `FB_TcAlarm`, `FB_TcEventLogger`),
+    listeners and filters, with an event log for every simulated PLC
+- Library projects: a project is compiled together with the library projects it refers to, each
+  under its own namespace
 
 ![Motion in the playground: an axis moving there and back, position and velocity in the scope](docs/motion.png)
 
 - A TcUnit-compatible test library: `FB_TestSuite`, `TEST`, `TEST_ORDERED`, `TEST_FINISHED`,
-  `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`
+  `TEST_FINISHED_NAMED`, `RUN`, `AssertTrue`, `AssertFalse`, `AssertEquals_<TYPE>`. A repository that
+  holds the TcUnit library itself runs the real one
+- Beckhoff's test framework (Tc3_PlcTestFramework, TF1140): `FB_TestCaseBase` with its asserts,
+  preparation steps, `F_CallTestController`
+- Files: the `SysFile` functions on a file system in memory that the code around the PLC can read
+  and fill
+- OPC UA: the sixteen client blocks of Tc3_PLCopen_OpcUa (connect, read, write, lists, method calls,
+  browse, history) against simulated servers, which can be made in code or be another simulated PLC
+- The types that terminals and devices generate, read from the TwinCAT project's I/O configuration
 
 Not supported yet:
 
 - Ladder, function block diagram, SFC and CFC (such objects are read, their bodies left empty)
-- Raw memory: `MEMCPY`, pointer arithmetic, a `UNION` that overlays its members
-- The Beckhoff libraries for communication and fieldbus: TCP/IP, MQTT, JSON, the event logger, EtherCAT
-  diagnostics, Modbus, files and the ADS blocks. The message for an unknown block says which library
-  it belongs to
-- In motion: coupling and cams, jerk-limited and blended moves, following error
-- `ARRAY[*]`, `ANY`, several tasks
+- A `UNION` that overlays its members (they are kept separate), turning a number into a pointer
+- Real connections: the MQTT broker, the network of the socket blocks, the EtherCAT bus, the event
+  logger and the OPC UA servers are simulated inside the PLC. With TLS and OPC UA security nothing
+  is encrypted and no certificate is read
+- The controller toolbox, most of the drive library, building automation, Modbus, OPC UA
+  subscriptions, the file blocks of Tc2_System (`FB_FileOpen` …) and the ADS blocks. The message for an unknown block says
+  which library it belongs to
+- In motion: coupling and cams, jerk-limited and blended moves, following error. The torque block
+  moves the axis and controls no torque; an NC parameter the simulated axis does not have reads as 0
+- Several tasks
 - 64-bit whole numbers are exact only up to 2^53
 
-Measured against real code: the parser accepts 1,851 of the 1,857 Structured Text objects in ten public
-TwinCAT projects (Beckhoff's sample repositories, TcUnit, TcOpen). Whole projects mostly fail to compile
-for one reason: they use libraries FirstScan does not have, in these projects mainly TCP/IP, MQTT, JSON,
-building automation and the TcOpen framework. Code that is your own logic (sequences, state machines,
-calculations, motion with the standard blocks) is where it works today.
+Measured against real code: ten public repositories (Beckhoff's samples, TcUnit, TcOpen) hold 97 PLC
+projects. 91 of them compile without an error. 84 of those have a program; 83 run 300 cycles without
+a fault, and one stops (see TcUnit below). Among them are Beckhoff's samples for JSON and XML, MQTT 3
+and 5, TCP/IP with and without TLS, the event logger, the OPC UA client, the power measurement
+terminals and the test framework, compiled as they are. Those that come in pairs were run against
+each other: the TCP client and server exchange their messages, the MQTT 5 request gets its response,
+the event listener hears what the publisher sends. The twelve programs of the OPC UA client sample
+all run to their end against a simulated server. 41 of the 43 projects that build on library projects in their
+repository compile, most of them on the TcOpen framework.
+
+TcUnit itself compiles, and so does its verification project, which then runs on the real TcUnit
+library. Of the 207 messages TcUnit's verifier program expects or rules out that were checked, 200
+come out as expected; the other seven hold 64-bit values above 2^53. One test of that project makes
+TcUnit write one byte past a ten-byte buffer. FirstScan stops there with a fault, so the comparison
+was made with that one test left out.
+
+The six projects that do not compile: two for building automation (TF8040, about 6,200 errors), an
+event logger sample whose event class comes with TwinCAT and is not in the repository, and three
+TcOpen projects that are broken as published (two call a method on a type, one has an unfinished
+statement). `scripts/corpus-compile.ts` repeats the measurement.
 
 Two deliberate differences from a real controller:
 
@@ -210,11 +262,13 @@ replacement for testing on the real controller before a machine moves.
 
 ## Roadmap
 
-- More libraries: the controller toolbox, JSON, MQTT against a built-in broker, the event logger feeding
-  the gateway's alarms, files
+- The event log of a simulated PLC as alarms in the gateway
+- More libraries: the controller toolbox, motion parameters and torque, files
+- The simulated MQTT broker, network and EtherCAT bus shown in the playground and the gateway, and a
+  bridge from the broker and the network to real ones
+- Library projects in the playground, not only on the command line
 - Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
-- Library projects: compiling a project together with the library projects it refers to
-- `ARRAY[*]` and the array asserts of TcUnit
+- A `UNION` that overlays its members, the array asserts of TcUnit in the stand-in
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
   instead of polling
 - Gateway: screens you build yourself, a database behind the history, MQTT and OPC UA, redundancy

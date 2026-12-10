@@ -2,7 +2,13 @@
 
 import type { Diagnostic, VarSection } from './ast'
 import { Compiler, PlcFault, type Gvl, type InlineProbe, type SourceFile } from './compiler'
-import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type Type, type VarInfo } from './types'
+import { brokerOf, moveBroker, useBroker, type Broker } from './libs/mqtt'
+import { netOf, useNet, type Net } from './libs/tcpip'
+import { busOf, moveBus, type EtherCatBus } from './libs/ethercat'
+import { eventsOf, moveEvents, useEvents, type EventLog } from './libs/eventlogger'
+import { filesOf, moveFiles, useFiles, type Files } from './libs/sysfile'
+import { closeSessions, moveOpcUa, opcuaOf, useOpcUa, type OpcUa } from './libs/opcua'
+import { Ref, wrapFor, type Callable, type Obj, type PouInfo, type StringType, type Type, type VarInfo } from './types'
 
 export interface PlcError { msg: string; file: number; line: number; col: number; pos: number; end: number; pou: string }
 export interface LogEntry { cycle: number; timeMs: number; level: 'hint' | 'warn' | 'error'; msg: string }
@@ -18,6 +24,8 @@ export interface Sym {
   comment?: string
   at?: string
   constant?: boolean
+  /** The attributes written above the variable's declaration. */
+  attrs?: string[]
   /** Members, built on demand. Absent for plain values. */
   children?: () => Sym[]
 }
@@ -30,6 +38,20 @@ export interface PlcOptions {
   startTime?: number
   /** Local time minus UTC in minutes, for the blocks that give local time. Default: this computer's. */
   utcOffsetMinutes?: number
+  /** The simulated network the socket blocks use. Give two PLCs the same one and they can reach each other. */
+  net?: Net
+  /** The simulated MQTT broker. Give two PLCs the same one (new Broker()) and they can publish to each other. */
+  mqtt?: Broker
+  /** The event log. Give two PLCs the same one (new EventLog()) and a listener in one hears what the other sends. */
+  events?: EventLog
+  /** The OPC UA servers the program can reach (new OpcUa()). Give two PLCs the same one and they reach the same servers. */
+  opcua?: OpcUa
+  /** The files the program reads and writes (new Files()). Give two PLCs the same one and they share them. */
+  disk?: Files
+  /** The project's name, as TwinCAT_SystemInfoVarList._AppInfo.ProjectName gives it. Default: FirstScan. */
+  projectName?: string
+  /** The project's own library name, for code that writes it before its own names (MyLib.FB_X). */
+  namespace?: string
 }
 
 const MAX_ARRAY_CHILDREN = 2000
@@ -50,8 +72,18 @@ export class Plc {
   io: IoPoint[] = []
   probes: InlineProbe[] = []
   private taskInfo: Obj | null = null
+  private projectName = ''
   private preScan: Callable[] = []
+  /** During an online change: which old struct, array or instance became which new one. */
+  private moved = new Map<any, any>()
+  private repoint: (() => void)[] = []
   private roots: Sym[] | null = null
+
+  /**
+   * Problems in parts of a library project that this project does not use. They do not stop it:
+   * TwinCAT does not build what nothing uses either.
+   */
+  unused: Diagnostic[] = []
 
   constructor(files: SourceFile[], opts: PlcOptions = {}) {
     this.files = files
@@ -60,6 +92,13 @@ export class Plc {
     this.c = c
     c.R.epochMs = opts.startTime ?? Date.now()
     c.R.tzMin = opts.utcOffsetMinutes ?? -new Date(c.R.epochMs).getTimezoneOffset()
+    if (opts.net) useNet(c, opts.net)
+    if (opts.mqtt) useBroker(c, opts.mqtt)
+    if (opts.events) useEvents(c, opts.events)
+    if (opts.disk) useFiles(c, opts.disk)
+    if (opts.opcua) useOpcUa(c, opts.opcua)
+    this.projectName = opts.projectName ?? ''
+    c.ownNs = (opts.namespace ?? '').toLowerCase()
     try {
       c.compile(files)
     } catch (e) {
@@ -68,7 +107,8 @@ export class Plc {
       }
     }
     const sys = c.systemFiles
-    const userProgs = [...c.pous.values()].filter(p => p.kind === 'program' && !p.system)
+    // the programs of a library the project refers to do not run by themselves
+    const userProgs = [...c.pous.values()].filter(p => p.kind === 'program' && !p.system && !c.libraryOf(p.file))
     const main = userProgs.find(p => p.name === 'main')
     this.entry = main ? [main] : userProgs
     c.R.log = (level, msg) => {
@@ -95,6 +135,7 @@ export class Plc {
     }
     this.diags = c.diags.filter(d => d.file >= sys).map(d => ({ ...d, file: d.file - sys }))
       .sort((a, b) => a.file - b.file || a.pos - b.pos)
+    this.unused = c.unused.map(d => ({ ...d, file: d.file - sys })).sort((a, b) => a.file - b.file || a.pos - b.pos)
     this.ok = !c.diags.some(d => d.severity === 'error')
     if (this.ok) {
       this.afterInit()
@@ -110,6 +151,53 @@ export class Plc {
     this.preScan = [...this.c.funcs.values()].filter(f => f.system && f.name.startsWith('__fs_prescan') && f.fn?.body).map(f => f.fn!)
     this.roots = null
     this.writeTaskInfo()
+    const app = this.c.gvls.find(g => g.system && g.byName.has('_appinfo'))?.store._appinfo
+    if (app && this.projectName) app.projectname = this.projectName.slice(0, 63)
+    try { this.writeInstancePaths(app?.projectname ?? '') } catch (e) { this.setFault(e) }
+  }
+
+  /**
+   * A STRING marked {attribute 'instance-path'} holds the path of the function block instance it
+   * is in, with the project's name in front: 'Line1.MAIN.fbPump'. It is written once everything
+   * is set up, so FB_init does not see it yet.
+   */
+  private writeInstancePaths(project: string) {
+    const marked = (v: VarInfo) => v.type.k === 'string' && !v.byRef && v.decl.attrs.some(a => /'instance-path'/i.test(a))
+    if (![...this.c.pous.values()].some(p => p.allVars.some(marked))) return
+    const memo = new Map<Type, boolean>()
+    // can a value of this type have such a variable somewhere inside it?
+    const holds = (t: Type): boolean => {
+      const known = memo.get(t)
+      if (known !== undefined) return known
+      memo.set(t, false)
+      const yes = t.k === 'fb' ? t.pou.allVars.some(v => marked(v) || (!v.byRef && holds(v.type)))
+        : t.k === 'struct' ? t.fields.some(f => holds(f.type))
+        : t.k === 'array' ? holds(t.elem) : false
+      memo.set(t, yes)
+      return yes
+    }
+    const walk = (value: any, t: Type, path: string, depth: number) => {
+      if (value === null || typeof value !== 'object' || depth > 24 || !holds(t)) return
+      if (t.k === 'array' && Array.isArray(value)) {
+        const one = t.dims.length === 1
+        for (let i = 0; i < value.length; i++) walk(value[i], t.elem, one ? `${path}[${t.dims[0].lo + i}]` : `${path}[${i}]`, depth + 1)
+      } else if (t.k === 'struct') {
+        for (const f of t.fields) walk(value[f.name], f.type, `${path}.${f.raw}`, depth + 1)
+      } else if (t.k === 'fb') {
+        // the instance's own type decides: it may be a block that extends the declared one
+        const pou: PouInfo = value.$t ?? t.pou
+        for (const v of pou.allVars) {
+          if (marked(v)) value[v.key] = path.slice(0, (v.type as StringType).len)
+          else if (!v.byRef) walk(value[v.key], v.type, `${path}.${v.raw}`, depth + 1)
+        }
+      }
+    }
+    const front = project ? `${project}.` : ''
+    for (const p of this.c.pous.values()) {
+      if (p.kind !== 'program' || !p.inst) continue
+      for (const v of p.allVars) if (!v.byRef) walk(p.inst[v.key], v.type, `${front}${p.raw}.${v.raw}`, 0)
+    }
+    for (const g of this.c.gvls) for (const v of g.vars) walk(g.store?.[v.key], v.type, `${front}${g.raw ? g.raw + '.' : ''}${v.raw}`, 0)
   }
 
   private writeTaskInfo() {
@@ -124,6 +212,22 @@ export class Plc {
     t.dctasktime = Math.round(this.timeMs * 1e6)
   }
 
+  /** The MQTT broker inside this PLC: listen to what the program publishes, or publish to it. */
+  get mqtt(): Broker { return brokerOf(this.c) }
+
+  /** The simulated network: connect to what the program listens on, or listen for it to connect. */
+  get net(): Net { return netOf(this.c) }
+
+  /** The simulated EtherCAT bus: describe its slaves, change their state, give them parameters to read. */
+  get ethercat(): EtherCatBus { return busOf(this.c) }
+
+  /** The event log: the messages the program sent, the alarms it raised, and a way to be told as it happens. */
+  get events(): EventLog { return eventsOf(this.c) }
+  /** The files the program reads and writes. They are kept in memory, not on this computer's disk. */
+  get disk(): Files { return filesOf(this.c) }
+  /** The OPC UA servers the program's client blocks can reach. They exist inside the simulation only. */
+  get opcua(): OpcUa { return opcuaOf(this.c) }
+
   /** Cold start: every variable back to its start value, clock at zero. */
   reset() {
     if (!this.ok) return
@@ -131,6 +235,12 @@ export class Plc {
     this.timeMs = 0
     this.fault = null
     this.log = []
+    brokerOf(this.c).clear()
+    netOf(this.c).closeAll(this.c)
+    busOf(this.c).restart()
+    eventsOf(this.c).clear()
+    filesOf(this.c).closeAll()
+    closeSessions(this.c)
     try { this.c.initStorage() } catch (e) { this.setFault(e) }
     this.afterInit()
     // symbol accessors read through the instances, which were rebuilt
@@ -179,12 +289,14 @@ export class Plc {
     if (this.roots) return this.roots
     const out: Sym[] = []
     for (const p of this.c.pous.values()) {
-      if (p.kind !== 'program' || p.system) continue
+      if (p.kind !== 'program' || p.system || this.c.libraryOf(p.file)) continue
       out.push({ name: p.raw, path: p.raw, type: p.type, kind: 'program', get: () => p.inst, children: () => this.varSyms(p.allVars, () => p.inst!, p.raw) })
     }
     for (const g of this.c.gvls) {
-      if (g.system) continue
-      out.push({ name: g.raw, path: g.raw, type: { k: 'void' }, kind: 'gvl', get: () => g.store, children: () => this.varSyms(g.vars, () => g.store, g.raw) })
+      if (g.system || this.c.isDead(g.file)) continue
+      // the lists of a library carry its name: TcoCore.GVL
+      const lib = this.c.libraryOf(g.file), name = lib ? `${lib}.${g.raw}` : g.raw
+      out.push({ name, path: name, type: { k: 'void' }, kind: 'gvl', get: () => g.store, children: () => this.varSyms(g.vars, () => g.store, name) })
     }
     this.roots = out
     return out
@@ -197,7 +309,7 @@ export class Plc {
       const key = v.key
       const type: Type = v.byRef ? { k: 'ref', to: v.type } : v.type
       out.push(this.makeSym(v.raw, `${prefix}.${v.raw}`, type, () => obj()[key], x => { obj()[key] = x }, {
-        section: v.section, comment: v.decl.comment, at: v.decl.at, constant: v.constant,
+        section: v.section, comment: v.decl.comment, at: v.decl.at, constant: v.constant, attrs: v.decl.attrs,
       }))
     }
     return out
@@ -213,7 +325,7 @@ export class Plc {
       case 'enum': s.set = v => rawSet(Math.trunc(Number(v))); break
       case 'string': { const n = type.len; s.set = v => rawSet(String(v).slice(0, n)); break }
       case 'struct':
-        s.children = () => type.fields.map(f => this.makeSym(f.raw, `${path}.${f.raw}`, f.type, () => get()?.[f.name], x => { const o = get(); if (o) o[f.name] = x }, { comment: f.decl.comment }))
+        s.children = () => type.fields.map(f => this.makeSym(f.raw, `${path}.${f.raw}`, f.type, () => get()?.[f.name], x => { const o = get(); if (o) o[f.name] = x }, { comment: f.decl.comment, attrs: f.decl.attrs }))
         break
       case 'fb':
         s.children = () => this.varSyms(type.pou.allVars, get, path)
@@ -265,6 +377,11 @@ export class Plc {
     const roots = this.symbols()
     let cur: Sym | undefined = roots.find(r => r.name.toLowerCase() === parts[0].toLowerCase())
     let i = 1
+    if (!cur && parts.length > 1) {
+      // a list of a library: TcoCore.GVL.x
+      cur = roots.find(r => r.name.toLowerCase() === `${parts[0]}.${parts[1]}`.toLowerCase())
+      if (cur) i = 2
+    }
     if (!cur) {
       // bare global variable name
       for (const g of roots) {
@@ -318,6 +435,15 @@ export class Plc {
     this.log = old.log
     this.c.R.epochMs = old.c.R.epochMs
     this.c.R.tzMin = old.c.R.tzMin
+    moveBroker(old.c, this.c)
+    moveBus(old.c, this.c)
+    moveEvents(old.c, this.c)
+    moveFiles(old.c, this.c)
+    moveOpcUa(old.c, this.c)
+    useNet(this.c, netOf(old.c))
+    netOf(this.c).reown(old.c, this.c)
+    this.moved = new Map()
+    this.repoint = []
     const oldGvls = new Map<string, Gvl>(old.c.gvls.map(g => [g.name, g]))
     for (const g of this.c.gvls) {
       const og = oldGvls.get(g.name)
@@ -332,6 +458,9 @@ export class Plc {
       if (!op || op.kind !== 'program' || !op.inst || !p.inst) continue
       this.adoptVars(p.allVars, p.inst, op.allVars, op.inst, p.raw, stats, old)
     }
+    for (const fix of this.repoint) fix()
+    this.moved = new Map()
+    this.repoint = []
     this.writeTaskInfo()
     return stats
   }
@@ -345,11 +474,16 @@ export class Plc {
 
   private adoptVars(vars: VarInfo[], obj: Obj, oldVars: VarInfo[], oldObj: Obj, path: string, stats: { kept: number; reinit: string[] }, old: Plc) {
     const oldByKey = new Map(oldVars.map(v => [v.key, v]))
+    this.moved.set(oldObj, obj)
     for (const v of vars) {
       const ov = oldByKey.get(v.key)
       if (!ov) continue // a new variable keeps its start value
       if (v.constant) continue
-      if (v.byRef || ov.byRef) continue // rebound on the next call
+      if (v.byRef || ov.byRef) {
+        // a REFERENCE TO keeps what it refers to; a VAR_IN_OUT is bound again on the next call anyway
+        if (v.byRef && ov.byRef) this.adoptValue({ k: 'ref', to: v.type }, obj, v.key, { k: 'ref', to: ov.type }, oldObj[ov.key], `${path}.${v.raw}`, { kept: 0, reinit: [] }, old)
+        continue
+      }
       if (this.initText(v).replace(/\s+/g, '') !== old.initText(ov).replace(/\s+/g, '')) {
         // its start value was edited: use the new one
         if (stats.reinit.length < 50) stats.reinit.push(`${path}.${v.raw}`)
@@ -378,15 +512,20 @@ export class Plc {
         return
       case 'struct':
         if (ot.k === 'struct' && ot.name === t.name && obj[key] && ov) {
+          this.moved.set(ov, obj[key])
           for (const f of t.fields) { const of = ot.byName.get(f.name); if (of) this.adoptValue(f.type, obj[key], f.name, of.type, ov[of.name], `${path}.${f.raw}`, stats, old) }
         } else drop()
         return
       case 'fb':
-        if (ot.k === 'fb' && ot.name === t.name && obj[key] && ov) this.adoptVars(t.pou.allVars, obj[key], ot.pou.allVars, ov, path, stats, old)
-        else drop()
+        if (ot.k === 'fb' && ot.name === t.name && obj[key] && ov) {
+          this.adoptVars(t.pou.allVars, obj[key], ot.pou.allVars, ov, path, stats, old)
+          // what a library keeps for the instance outside its variables (a queue, a connection) comes along
+          if (ov.__native !== undefined) obj[key].__native = ov.__native
+        } else drop()
         return
       case 'array':
         if (ot.k === 'array' && ot.dims.length === t.dims.length && obj[key] && ov) {
+          this.moved.set(ov, obj[key])
           if (t.dims.length === 1) {
             const lo = Math.max(t.dims[0].lo, ot.dims[0].lo), hi = Math.min(t.dims[0].hi, ot.dims[0].hi)
             for (let i = lo; i <= hi; i++) this.adoptValue(t.elem, obj[key], i - t.dims[0].lo, ot.elem, ov[i - ot.dims[0].lo], `${path}[${i}]`, stats, old)
@@ -396,8 +535,19 @@ export class Plc {
         } else drop()
         return
       default:
-        // pointers and interface references pointed into the old memory
-        if (ov !== null) drop()
+        // A pointer or an interface variable pointed into the old program. Once everything has been
+        // matched up, it is pointed at the same thing in the new one.
+        if (ov === null || ov === undefined) return
+        if (t.k !== 'itf' && t.k !== 'pointer' && t.k !== 'ref') { drop(); return }
+        this.repoint.push(() => {
+          if (ov instanceof Ref) {
+            const o = this.moved.get(ov.o)
+            if (o && ov.k in o) { obj[key] = new Ref(o, ov.k, ov.t); stats.kept++ } else drop()
+          } else {
+            const o = typeof ov === 'object' ? this.moved.get(ov) : undefined
+            if (o) { obj[key] = o; stats.kept++ } else drop()
+          }
+        })
     }
   }
 }

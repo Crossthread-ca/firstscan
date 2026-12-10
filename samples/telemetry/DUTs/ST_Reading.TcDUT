@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_Reading" Id="{f1257ca4-0000-4000-8000-000000000015}">
+    <Declaration><![CDATA[TYPE ST_Reading :
+STRUCT
+    sTag     : STRING(15);
+    fLevel   : LREAL;      // %
+    bFilling : BOOL;
+    nCount   : UDINT;
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

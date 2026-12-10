@@ -3,7 +3,14 @@
 
 import { importTcFile, plcprojFiles, type UnitPart } from './tcxml'
 
-export interface ProjectFile { name: string; text: string; readOnly?: boolean; /** Original file, for messages. */ path?: string; parts?: UnitPart[] }
+export interface ProjectFile {
+  name: string; text: string; readOnly?: boolean
+  /** Original file, for messages. */
+  path?: string
+  parts?: UnitPart[]
+  /** Set for a file of a library project the project refers to: that library's namespace. */
+  library?: string
+}
 
 export interface Incoming { path: string; text: string }
 export interface ImportResult { files: ProjectFile[]; notes: string[]; skipped: number }

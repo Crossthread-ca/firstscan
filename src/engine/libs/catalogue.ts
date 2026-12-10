@@ -2,18 +2,23 @@
 // part). Used to make the message for an unknown name say where the name comes from, instead
 // of leaving the reader to wonder whether they mistyped it.
 
-interface Home { library: string; partly?: boolean; notBeckhoff?: boolean }
+interface Home { library: string; partly?: boolean; notBeckhoff?: boolean; /** Said in place of the usual sentence. */ note?: string }
 
 const PATTERNS: [RegExp, Home][] = [
-  [/^(fb_socket|fb_clientserverconnection$|fb_serverclientconnection$|fb_tlssocket|t_hsocket$|t_hserver$|e_socket|esocket_|eaccept_|f_createserverhnd$|hsocket_to_string$|st_tls|st_sockaddr|tcpads_|connect_mode_|default_tls|listen_mode_)/, { library: 'Tc2_TcpIp (TF6310, TCP/IP)' }],
-  [/^(fb_iot|tciotmqtt|st_iot|e_iot)/, { library: 'Tc3_IotBase (TF6701, MQTT and other IoT protocols)' }],
-  [/^(fb_json|fb_xml|fb_jwt|sjsonvalue$|sxmlnode$|sxmlattribute$|sxmliterator$|ejsonvalue|sjsoniterator$)/, { library: 'Tc3_JsonXml' }],
-  [/^(fb_tcmessage|fb_tcalarm|fb_tcsourceinfo|fb_tcevent|fb_tcarguments|fb_listenerbase|fb_requesteventtext|fb_asyncstrresult|tcevententry$|tceventseverity$|tceventconfirmationstate$|tc_events$|tc_event_classes$|i_tcmessage$|i_tcarguments$|i_tcsourceinfo$|i_tceventbase$)/, { library: 'Tc3_EventLogger' }],
+  [/^tc_events$/, { library: 'Tc3_EventLogger', note: ' It holds the event classes of the TwinCAT project, which are kept in its .tsproj and .tmc files. The firstscan command reads them from there, and found none next to this project' }],
+  [/^(_?internals_tco|tco|itco|etco)/, { library: 'TcOpen (the TcoCore family of open-source libraries)', notBeckhoff: true }],
+  [/^(fb_socket|fb_clientserverconnection$|fb_serverclientconnection$|fb_tlssocket|t_hsocket$|t_hserver$|e_socket|esocket_|eaccept_|f_createserverhnd$|hsocket_to_string$|st_tls|st_sockaddr|tcpads_|connect_mode_|default_tls|listen_mode_)/, { library: 'Tc2_TcpIp (TF6310, TCP/IP)', partly: true }],
+  [/^(fb_iot|tciotmqtt|st_iot|e_iot)/, { library: 'Tc3_IotBase (TF6701, MQTT and other IoT protocols)', partly: true }],
+  [/^(fb_json|fb_xml|fb_jwt|sjsonvalue$|sxmlnode$|sxmlattribute$|sxmliterator$|ejsonvalue|sjsoniterator$)/, { library: 'Tc3_JsonXml', partly: true }],
+  [/^(fb_tcmessage|fb_tcalarm|fb_tcsourceinfo|fb_tcevent|fb_tcarguments|fb_listenerbase|fb_requesteventtext|fb_asyncstrresult|tcevententry$|tceventseverity$|tceventconfirmationstate$|tc_events$|tc_event_classes$|i_tcmessage$|i_tcarguments$|i_tcsourceinfo$|i_tceventbase$)/, { library: 'Tc3_EventLogger', partly: true }],
   [/^(fb_ctrl_|e_ctrl_|st_ctrl_|ectrl_)/, { library: 'Tc2_ControllerToolbox (TF4100, controller toolbox)' }],
+  [/^(sysfile|sysdir|rts_iec_|rts_invalid_)/, { library: 'SysFile and SysDir', note: ' It belongs to the system libraries SysFile and SysDir. FirstScan has its own version of the file functions, but not of this' }],
+  [/^(fb_testcase|fb_testprep|itctestpreparation$|f_calltestcontroller$)/, { library: 'Tc3_PlcTestFramework (TF1140, test framework)', partly: true }],
+  [/^(fb_soe|fb_coe|st_soe_|st_ax5000|e_soe_|e_ax5000)/, { library: 'Tc2_MC2_Drive', partly: true }],
   [/^(fb_ec|st_ec|e_ec|f_convslavestatetostring$|f_ecgetlinklasterror)/, { library: 'Tc2_EtherCAT', partly: true }],
   [/^(fb_mb|fb_modbus|modbusrtu|st_mb)/, { library: 'Tc2_ModbusSrv or Tc2_ModbusRTU (TF6250, TF6255, Modbus)' }],
   [/^(seriallinecontrol|sendstring|receivestring|sendbyte$|receivebyte$|senddata$|receivedata$|clearcombuffer$|combuffer$|comserialconfig$|el6in|el6out|kl6)/, { library: 'Tc2_SerialCom (TF6340, serial communication)' }],
-  [/^(ua_|fb_opcua|st_ua|e_ua)/, { library: 'Tc3_PLCopen_OpcUa (TF6100, OPC UA)' }],
+  [/^(ua_|fb_opcua|st_ua|e_ua|uaha)/, { library: 'Tc3_PLCopen_OpcUa (TF6100, OPC UA)', partly: true }],
   [/^(fb_sql|fb_plcdb|fb_nosql|fb_db|t_dbcolumncfg$|st_dbcolumncfg$)/, { library: 'Tc3_Database (TF6420, database server)' }],
   [/^(mc_|axis_ref|st_mc|e_mc|nctoplc_|plctonc_|st_axis|st_gear|st_cam|st_phasing|st_touchprobe|st_superposition)/, { library: 'Tc2_MC2', partly: true }],
   [/^(fb_file|fb_eof$|fb_createdir$|fb_removedir$|ads(read|write|rdwrt|rdstate|wrtctl|rddevinfo)(ex)?$|adslogevent|adsclearevents$|nt_(shutdown|reboot|startprocess|abortshutdown|setlocaltime|settimetortctime)$|fb_pcwatchdog|fb_adsreadwritelist$|fw_|f_cmplibversion$|f_getstructmembersalignment$|f_iecgettaskidx|analyzeexpression|setbit32$|csetbit32$|getbit32$|clearbit32$|drand$|osversion|fb_simpleadslogevent$|fb_readadssymbyname|fb_writeadssymbyname|fb_writebooloncommand)/, { library: 'Tc2_System', partly: true }],
@@ -23,7 +28,6 @@ const PATTERNS: [RegExp, Home][] = [
   [/^(fb_pmi|fb_pwrmon|fb_cma_|fb_cm_|fb_alg_|fb_ana_|fb_fir|fb_iir|fb_flt_)/, { library: 'one of the measurement and filter libraries (power monitoring, condition monitoring, analytics, filter)' }],
   [/^(fb_vn_|itcvn|f_vn_|etcvn|fb_bv_)/, { library: 'Tc3_Vision (TF7xxx)' }],
   [/^(fb_hyd|fb_mcth|axis_ref_bkplcmc$)/, { library: 'Tc2_Hydraulics (TF5810)' }],
-  [/^(_?internals_tco|tco|itco|etco)/, { library: 'TcOpen (the TcoCore family of open-source libraries)', notBeckhoff: true }],
   [/^(fb_testcasebase$|tc3_plctestframework$|f_calltestcontroller$)/, { library: 'a test framework other than TcUnit', notBeckhoff: true }],
 ]
 
@@ -32,7 +36,9 @@ export function libraryHint(name: string): string {
   const n = name.toLowerCase()
   for (const [re, home] of PATTERNS) {
     if (!re.test(n)) continue
-    if (home.notBeckhoff) return ` It comes from ${home.library}, which FirstScan does not include`
+    if (home.note) return home.note
+    // not built in, but open source: the command line compiles such a library with the project when it finds it
+    if (home.notBeckhoff) return ` It comes from ${home.library}. The firstscan command compiles such a library together with your project when the library's own project is in the same repository`
     return home.partly
       ? ` It belongs to Beckhoff's ${home.library} library. FirstScan has its own version of parts of that library, but not of this`
       : ` It belongs to Beckhoff's ${home.library} library, which FirstScan does not include`

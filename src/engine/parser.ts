@@ -240,10 +240,11 @@ class Parser {
   }
 
   /** A name that may carry a library prefix: TcoCore.TcoObject → tcoobject. */
-  qualifiedName(what: string): { name: string; loc: Loc } {
+  qualifiedName(what: string): { name: string; ns?: string; loc: Loc } {
     let n = this.expectIdent(what)
-    while (this.isOp('.') && this.isIdent(this.peek())) { this.next(); n = this.next() }
-    return { name: n.v, loc: this.loc(n) }
+    let ns: string | undefined
+    while (this.isOp('.') && this.isIdent(this.peek())) { ns = n.v; this.next(); n = this.next() }
+    return { name: n.v, ns, loc: this.loc(n) }
   }
 
   isIdentOrAccess(t: Token) { return this.isIdent(t) || (t.k === 'kw' && ACCESS.has(t.v)) }
@@ -475,8 +476,21 @@ class Parser {
       this.next()
       this.expectOp('[', 'Expected the bounds after ARRAY, like ARRAY[0..9] OF INT')
       const dims: { lo: Expr; hi: Expr }[] = []
+      if (this.isOp('*')) {
+        // ARRAY[*] or ARRAY[*, *]: the bounds come with the array that is handed in
+        let open = 0
+        for (;;) {
+          if (!this.isOp('*')) this.fail('An array has all its bounds given or all left open: ARRAY[*, *]')
+          this.next(); open++
+          if (!this.isOp(',')) break
+          this.next()
+        }
+        this.expectOp(']')
+        this.expectKw('of', 'Expected OF and the element type, like ARRAY[*] OF INT')
+        const elem = this.parseTypeRef()
+        return { k: 'array', dims: [], open, elem, loc: this.span(this.loc(t)) }
+      }
       for (;;) {
-        if (this.isOp('*')) this.fail('ARRAY[*] (variable length) is not supported yet. Give the bounds, like ARRAY[0..9]')
         const lo = this.parseExpr()
         this.expectOp('..', 'Array bounds are written as low..high, like ARRAY[0..9]')
         const hi = this.parseExpr()
@@ -508,9 +522,10 @@ class Parser {
       this.fail(`Expected a type such as BOOL, INT or TON here, found ${this.describe(this.t)}`)
     }
     let nameTok = this.next()
-    // Library-qualified names: Tc2_Standard.TON → TON
-    while (this.isOp('.') && this.isIdent(this.peek())) { this.next(); nameTok = this.next() }
-    const ref: TypeRef = { k: 'name', name: nameTok.v, raw: nameTok.raw, loc: this.loc(nameTok) }
+    // Library-qualified names: Tc2_Standard.TON is TON, and the compiler is told which library was named
+    let ns: string | undefined
+    while (this.isOp('.') && this.isIdent(this.peek())) { ns = nameTok.v; this.next(); nameTok = this.next() }
+    const ref: TypeRef = { k: 'name', name: nameTok.v, raw: nameTok.raw, ns, loc: this.loc(nameTok) }
     if (nameTok.v === 'string' || nameTok.v === 'wstring') {
       if (this.isOp('(') || this.isOp('[')) {
         const close = this.next().v === '(' ? ')' : ']'
@@ -518,7 +533,8 @@ class Parser {
         this.expectOp(close)
       }
     } else if (this.isOp('(')) {
-      // subrange: INT (0..100). Skip it; the base type is what matters here.
+      // subrange: INT (0..100). The base type is what matters here; the lower limit is kept, because a
+      // variable of the type starts there.
       let depth = 0, i = this.p, isRange = false
       for (; i < this.toks.length; i++) {
         const x = this.toks[i]
@@ -527,7 +543,11 @@ class Parser {
         else if (x.k === 'op' && x.v === '..' && depth === 1) isRange = true
         else if (x.k === 'eof' || (x.k === 'op' && x.v === ';')) break
       }
-      if (isRange) this.p = i + 1
+      if (isRange) {
+        const end = i + 1
+        try { this.p++; const lo = this.parseExpr(); if (this.isOp('..')) ref.lo = lo } catch { /* a limit that cannot be read is left out */ }
+        this.p = end
+      }
     }
     ref.loc = this.span(this.loc(t))
     return ref

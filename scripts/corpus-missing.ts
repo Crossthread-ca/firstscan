@@ -1,9 +1,10 @@
 // Which names do real projects use that FirstScan does not know? Compiles every TwinCAT PLC project
 // under the given roots and lists the unknown types, blocks and names, most widely used first.
+// A project is compiled together with the library projects it refers to, as the command line does.
 // Usage: npx tsx scripts/corpus-missing.ts corpus [--show N]
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
-import { importTcFile, plcprojFiles } from '../src/engine/tcxml'
+import { loadProjects } from '../src/cli/main'
 import { Plc } from '../src/engine/plc'
 
 const args = process.argv.slice(2)
@@ -22,15 +23,12 @@ roots.forEach(walk)
 const missing = new Map<string, { uses: number; projects: Set<string>; kind: string; example: string }>()
 let clean = 0, total = 0, errors = 0
 for (const dir of [...new Set(projFiles.map(p => dirname(p)))]) {
-  const projFile = readdirSync(dir).find(e => /\.plcproj$/i.test(e))!
-  const projText = readFileSync(join(dir, projFile), 'utf8')
-  const files = plcprojFiles(projText).filter(f => /\.(TcPOU|TcGVL|TcDUT|TcIO)$/i.test(f)).map(f => join(dir, f)).filter(f => existsSync(f))
-  const units: { name: string; text: string }[] = []
-  for (const f of files) { const u = importTcFile(readFileSync(f, 'utf8'), f); if (!('error' in u)) units.push({ name: u.name + '.st', text: u.text }) }
+  const proj = loadProjects(dir)[0]
+  const units = proj.files.map(f => ({ name: f.name + '.st', text: f.text, library: f.library }))
   if (!units.length) continue
   total++
   let plc: Plc
-  try { plc = new Plc(units) } catch { continue }
+  try { plc = new Plc(units, { namespace: proj.namespace }) } catch { continue }
   const errs = plc.diags.filter(d => d.severity === 'error')
   errors += errs.length
   if (!errs.length) clean++

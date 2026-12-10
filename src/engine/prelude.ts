@@ -300,9 +300,187 @@ END_VAR
 index := 1;
 END_FUNCTION_BLOCK
 
+TYPE EPlcPersistentStatus : (PS_None, PS_All, PS_Partial); END_TYPE
+
+// What the PLC knows about itself (TwinCAT_SystemInfoVarList._AppInfo).
+TYPE PlcAppSystemInfo :
+STRUCT
+    ObjId : OTCID;
+    TaskCnt : UDINT := 1;
+    OnlineChangeCnt : UDINT;
+    Flags : DWORD;
+    AdsPort : UINT := 851;
+    BootDataLoaded : BOOL;
+    OldBootData : BOOL;
+    AppTimestamp : DT;
+    KeepOutputsOnBP : BOOL;
+    ShutdownInProgress : BOOL;
+    LicensesPending : BOOL;
+    BSODOccured : BOOL;
+    LoggedIn : BOOL;
+    PersistentStatus : EPlcPersistentStatus;
+    TComSrvPtr : PVOID;
+    AppName : STRING(63) := 'Port_851';
+    ProjectName : STRING(63) := 'FirstScan';
+    ActivePlcForces : BOOL;
+    ActiveIoForces : BOOL;
+END_STRUCT
+END_TYPE
+
 VAR_GLOBAL
     _TaskInfo : ARRAY[1..1] OF PlcTaskSystemInfo;
+    _AppInfo : PlcAppSystemInfo;
 END_VAR
+
+// The time in units of 100 ns as two halves. It is the PLC's own time: it stands still within a cycle.
+FUNCTION_BLOCK GETCPUCOUNTER
+VAR_OUTPUT
+    cpuCntLoDW : UDINT;
+    cpuCntHiDW : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _n : ULINT;
+END_VAR
+_n := TIME_TO_ULINT(TIME()) * 10000;
+cpuCntLoDW := ULINT_TO_UDINT(_n MOD 4294967296);
+cpuCntHiDW := ULINT_TO_UDINT(_n / 4294967296);
+END_FUNCTION_BLOCK
+
+// The same count for the PLC task alone, as one number.
+FUNCTION_BLOCK GETCPUACCOUNT
+VAR_OUTPUT
+    cpuAccountDW : UDINT;
+END_VAR
+cpuAccountDW := ULINT_TO_UDINT((TIME_TO_ULINT(TIME()) * 10000) MOD 4294967296);
+END_FUNCTION_BLOCK
+
+// One character from its code, and back.
+FUNCTION F_ToCHR : STRING
+VAR_INPUT
+    c : BYTE;
+END_VAR
+F_ToCHR := ' ';
+F_ToCHR[0] := c;
+END_FUNCTION
+
+FUNCTION F_ToASC : BYTE
+VAR_INPUT
+    str : STRING;
+END_VAR
+F_ToASC := str[0];
+END_FUNCTION
+
+// The version a library carries, in the constant TwinCAT generates for it: stLibVersion_<library>.
+TYPE ST_LibVersion :
+STRUCT
+    iMajor : UINT;
+    iMinor : UINT;
+    iBuild : UINT;
+    iRevision : UINT;
+    nFlags : DWORD;
+    sVersion : STRING(23);
+END_STRUCT
+END_TYPE
+
+// -1: the library is older than asked for, 0: exactly that version, 1: newer
+FUNCTION F_CmpLibVersion : DINT
+VAR_INPUT
+    stVersion : ST_LibVersion;
+    iMajor : UINT;
+    iMinor : UINT;
+    iBuild : UINT;
+    iRevision : UINT;
+END_VAR
+IF stVersion.iMajor <> iMajor THEN F_CmpLibVersion := SEL(stVersion.iMajor > iMajor, -1, 1);
+ELSIF stVersion.iMinor <> iMinor THEN F_CmpLibVersion := SEL(stVersion.iMinor > iMinor, -1, 1);
+ELSIF stVersion.iBuild <> iBuild THEN F_CmpLibVersion := SEL(stVersion.iBuild > iBuild, -1, 1);
+ELSIF stVersion.iRevision <> iRevision THEN F_CmpLibVersion := SEL(stVersion.iRevision > iRevision, -1, 1);
+ELSE F_CmpLibVersion := 0;
+END_IF
+END_FUNCTION
+
+// __SYSTEM: what the compiler itself brings along
+{attribute 'qualified_only'}
+TYPE TYPE_CLASS : (TYPE_BOOL := 0, TYPE_BIT, TYPE_BYTE, TYPE_WORD, TYPE_DWORD, TYPE_LWORD, TYPE_SINT, TYPE_INT, TYPE_DINT, TYPE_LINT,
+    TYPE_USINT, TYPE_UINT, TYPE_UDINT, TYPE_ULINT, TYPE_REAL, TYPE_LREAL, TYPE_STRING, TYPE_WSTRING, TYPE_TIME, TYPE_DATE,
+    TYPE_DATEANDTIME, TYPE_TIMEOFDAY, TYPE_POINTER, TYPE_REFERENCE, TYPE_SUBRANGE, TYPE_ENUM, TYPE_ARRAY, TYPE_PARAMS, TYPE_USERDEF, TYPE_NONE,
+    TYPE_ANY, TYPE_ANYBIT, TYPE_ANYDATE, TYPE_ANYINT, TYPE_ANYNUM, TYPE_ANYREAL, TYPE_LAZY, TYPE_LTIME, TYPE_BITCONST,
+    TYPE_INTERFACE) DWORD;     // TwinCAT has this last one too; its number (39 here) is not in the documentation
+END_TYPE
+
+// IBaseLibrary.TypeClass is the same list
+TYPE TypeClass : TYPE_CLASS; END_TYPE
+
+// What an input of type ANY holds: where the variable is, what it is and how many bytes it has.
+TYPE ANY :
+STRUCT
+    pValue : POINTER TO BYTE;
+    TypeClass : TYPE_CLASS;
+    diSize : DINT;
+END_STRUCT
+END_TYPE
+
+// The same, for an input that takes only some kinds of variable: whole numbers, numbers, bit
+// strings, dates and times, strings.
+TYPE ANY_INT : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_REAL : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_NUM : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_BIT : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_DATE : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+TYPE ANY_STRING : STRUCT pValue : POINTER TO BYTE; TypeClass : TYPE_CLASS; diSize : DINT; END_STRUCT END_TYPE
+
+// What __VARINFO tells about a variable. The numbers of the memory areas are not in the documentation.
+{attribute 'qualified_only'}
+TYPE MEMORY_AREA : (MEM_GLOBAL, MEM_LOCAL, MEM_MEMORY, MEM_INPUT, MEM_OUTPUT, MEM_RETAIN); END_TYPE
+
+TYPE VAR_INFO :
+STRUCT
+    ByteAddress : DWORD;        // a number that stands for the place; FirstScan has no real addresses
+    ByteOffset : DWORD;
+    Area : DINT;
+    BitNo : INT;                // -1 for all but BOOL
+    BitSize : INT;
+    BitAddress : UDINT;
+    TypeClass : TYPE_CLASS;
+    TypeName : STRING(79);
+    NumElements : UDINT;
+    BaseTypeClass : TYPE_CLASS;
+    ElemBitSize : UDINT;
+    MemoryArea : MEMORY_AREA;
+    Symbol : STRING(39);        // the name of the variable
+    Comment : STRING(79);
+END_STRUCT
+END_TYPE
+
+// Tc3_Module: what every TwinCAT object has. Here nothing is counted and nothing is looked up;
+// the three methods are there so that blocks written for TwinCAT, which must have them, fit.
+TYPE GUID :
+STRUCT
+    Data1 : DWORD;
+    Data2 : WORD;
+    Data3 : WORD;
+    Data4 : ARRAY[0..7] OF BYTE;
+END_STRUCT
+END_TYPE
+TYPE IID : GUID; END_TYPE
+TYPE CLSID : GUID; END_TYPE
+
+INTERFACE ITcUnknown
+METHOD TcAddRef : UDINT
+END_METHOD
+METHOD TcQueryInterface : HRESULT
+VAR_INPUT
+    iid : REFERENCE TO IID;
+    pipItf : POINTER TO PVOID;
+END_VAR
+END_METHOD
+METHOD TcRelease : UDINT
+END_METHOD
+END_INTERFACE
+
+// Every interface can be asked for another one with __QUERYINTERFACE.
+INTERFACE IQueryInterface
+END_INTERFACE
 
 VAR_GLOBAL CONSTANT
     ADSLOG_MSGTYPE_HINT : DWORD := 16#01;
@@ -315,6 +493,14 @@ VAR_GLOBAL CONSTANT
     PI : LREAL := 3.14159265358979323846;
     MAX_STRING_LENGTH : UDINT := 255;
     DEFAULT_ADS_TIMEOUT : TIME := T#5S;
+    S_OK : HRESULT := 0;
+    S_FALSE : HRESULT := 1;
+    E_NOTIMPL : HRESULT := -2147467263;
+    E_POINTER : HRESULT := -2147467261;
+    E_FAIL : HRESULT := -2147467259;
+    E_PENDING : HRESULT := -2147483638;
+    E_OUTOFMEMORY : HRESULT := -2147024882;
+    E_INVALIDARG : HRESULT := -2147024809;
 END_VAR
 `
 

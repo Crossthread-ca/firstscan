@@ -98,6 +98,70 @@ const STATUS_BOOLS = ['ErrorStop', 'Disabled', 'Stopping', 'StandStill', 'Discre
 
 export const MC2 = `
 TYPE MC_Direction : (MC_Positive_Direction := 1, MC_Shortest_Way, MC_Negative_Direction, MC_Current_Direction, MC_Undefined_Direction := 128); END_TYPE
+TYPE MC_AxisParameter : (CommandedPosition := 1, SWLimitPos, SWLimitNeg, EnableLimitPos, EnableLimitNeg, EnablePosLagMonitoring, MaxPositionLag, MaxVelocitySystem,
+    MaxVelocityAppl, ActualVelocity, CommandedVelocity, MaxAccelerationSystem, MaxAccelerationAppl, MaxDecelerationSystem, MaxDecelerationAppl,
+    MaxJerkSystem, MaxJerkAppl, AxisId := 1000, AxisVeloManSlow, AxisVeloManFast, AxisVeloMax, AxisAcc, AxisDec, AxisJerk, MaxJerk, AxisMaxVelocity,
+    AxisRapidTraverseVelocity, AxisManualVelocityFast, AxisManualVelocitySlow, AxisCalibrationVelocityForward, AxisCalibrationVelocityBackward,
+    AxisJogIncrementForward, AxisJogIncrementBackward, AxisEnMinSoftPosLimit, AxisMinSoftPosLimit, AxisEnMaxSoftPosLimit, AxisMaxSoftPosLimit,
+    AxisEnPositionLagMonitoring, AxisMaxPosLagValue, AxisMaxPosLagFilterTime, AxisEnPositionRangeMonitoring, AxisPositionRangeWindow,
+    AxisEnTargetPositionMonitoring, AxisTargetPositionWindow, AxisTargetPositionMonitoringTime, AxisEnInTargetTimeout, AxisInTargetTimeout,
+    AxisEnMotionMonitoring, AxisMotionMonitoringWindow, AxisMotionMonitoringTime, AxisDelayTimeVeloPosition, AxisEnLoopingDistance, AxisLoopingDistance,
+    AxisBacklash, AxisEnDataPersistence, AxisRefVeloOnRefOutput, AxisOverrideType, AxisEncoderScalingFactor, AxisEncoderOffset,
+    AxisEncoderDirectionInverse, AxisEncoderMask, AxisEncoderModuloValue, AxisModuloToleranceWindow, AxisEnablePosCorrection, AxisPosCorrectionFilterTime,
+    AxisUnitInterpretation, AxisMotorDirectionInverse, AxisCycleTime, AxisFastStopSignalType, AxisFastAcc, AxisFastDec, AxisFastJerk,
+    AxisEncoderScalingNumerator, AxisEncoderScalingDenominator, AxisMaximumAcceleration, AxisMaximumDeceleration, AxisVeloJumpFactor,
+    AxisToleranceBallAuxAxis, AxisMaxPositionDeviationAuxAxis, AxisErrorPropagationMode, AxisErrorPropagationDelay, AxisCoupleSlaveToActualValues,
+    AxisAllowMotionCmdToSlaveAxis, AxisAllowMotionCmdToExtSetAxis, AxisEncoderSubMask, AxisEncoderReferenceSystem, AxisEncoderPositionFilterPT1,
+    AxisEncoderVelocityFilterPT1, AxisEncoderAccelerationFilterPT1, AxisEncoderMode, AxisEncoderHomingInvDirCamSearch, AxisEncoderHomingInvDirSyncSearch,
+    AxisEncoderHomingCalibValue, AxisEncoderReferenceMode, AxisRefVeloOutputRatio, AxisDrivePositionOutputScaling, AxisDriveVelocityOutputScaling,
+    AxisDriveVelocityOutputDelay, AxisDriveMinOutputLimitation, AxisDriveMaxOutputLimitation, AxisTorqueInputScaling, AxisTorqueInputFilterPT1,
+    AxisTorqueDerivationInputFilterPT1, AxisTorqueOutputScaling, AxisTorqueOutputDelay, AxisAccelerationOutputScaling, AxisAccelerationOutputDelay,
+    AxisDrivePosOutputSmoothFilterType, AxisDrivePosOutputSmoothFilterTime, AxisDrivePosOutputSmoothFilterOrder, AxisDriveMode,
+    AxisDriftCompensationOffset, AxisPositionControlKv, AxisCtrlVelocityPreCtrlWeight, AxisControllerMode, AxisCtrlAutoOffset, AxisCtrlAutoOffsetTimer,
+    AxisCtrlAutoOffsetLimit, AxisSlaveCouplingControlKcp, AxisCtrlOutputLimit, AxisTargetPosition := 2000, AxisRemainingTimeToGo,
+    AxisRemainingDistanceToGo, AxisMcSetPositionOffset, AxisGearRatio := 3000, NcSafCycleTime := 4000, NcSvbCycleTime) DINT;
+END_TYPE
+TYPE E_ReadMode : (READMODE_ONCE := 1, READMODE_CYCLIC); END_TYPE
+TYPE E_NcDriveType : (NcDriveType_undefined := 0, NcDriveType_M2400_DAC1 := 1, NcDriveType_M2400_DAC2 := 2, NcDriveType_M2400_DAC3 := 3, NcDriveType_M2400_DAC4 := 4,
+    NcDriveType_KL4xxx := 5, NcDriveType_KL4xxx_NonLinear := 6, NcDriveType_Discete_TwoSpeed := 7, NcDriveType_Stepper := 8, NcDriveType_Sercos := 9, NcDriveType_KL5051 := 10,
+    NcDriveType_AX2000_B200 := 11, NcDriveType_ProfilDrive := 12, NcDriveType_Universal := 13, NcDriveType_NcBackplane := 14, NcDriveType_CANopen_Lenze := 15,
+    NcDriveType_CANopen_DS402_MDP742 := 16, NcDriveType_AX2000_B900 := 17, NcDriveType_KL2531_Stepper := 20, NcDriveType_KL2532_DC := 21, NcDriveType_TCOM := 22,
+    NcDriveType_MDP_733 := 23, NcDriveType_MDP_703 := 24) DWORD;
+END_TYPE
+TYPE E_NcEncoderType : (NcEncoderType_undefined, NcEncoderType_Simulation, NcEncoderType_ABS_M3000, NcEncoderType_INC_M31X0, NcEncoderType_INC_KL5101, NcEncoderType_ABS_KL5001_SSI,
+    NcEncoderType_INC_KL5051, NcEncoderType_ABS_KL30XX, NcEncoderType_INC_Sercos_P, NcEncoderType_INC_Sercos_PV, NcEncoderType_INC_Binary, NcEncoderType_ABS_M2510,
+    NcEncoderType_ABS_FOX50, NcEncoderType_HYDRAULIC_FORCE, NcEncoderType_AX2000_B200, NcEncoderType_PROFIDRIVE, NcEncoderType_UNIVERSAL, NcEncoderType_NCBACKPLANE,
+    NcEncoderType_CANOPEN_LENZE, NcEncoderType_CANOPEN_DS402_MDP513_MDP742, NcEncoderType_AX2000_B900, NcEncoderType_KL5151, NcEncoderType_IP5209, NcEncoderType_KL2531_Stepper,
+    NcEncoderType_KL2532_DC, NcEncoderType_TIMEBASEGENERATOR, NcEncoderType_INC_TCOM, NcEncoderType_CANOPEN_MDP513_64BIT, NcEncoderType_SPECIFIC) DWORD;
+END_TYPE
+TYPE E_NcAxisType : (NcAxisType_undefined := 0, NcAxisType_Continious := 1, NcAxisType_Discrete_TwoSpeed := 2, NcAxisType_LowCostStepper_DigIO := 3, NcAxisType_Encoder := 5,
+    NcAxisType_Hydraulic := 6, NcAxisType_TimeGenerator := 7, NcAxisType_Specific := 100) DWORD;
+END_TYPE
+TYPE ST_TorqueControlOptions :
+STRUCT
+    EnableManualTorqueStartValue : BOOL;
+    ManualTorqueStartValue : LREAL;
+END_STRUCT
+END_TYPE
+TYPE ST_DriveAddress :
+STRUCT
+    NetID : T_AmsNetId;
+    NetIdBytes : ARRAY[0..5] OF BYTE;
+    SlaveAddress : T_AmsPort;
+    Channel : BYTE;
+    NcDriveId : DWORD;
+    NcDriveIndex : DWORD;
+    NcDriveType : E_NcDriveType;
+    NcEncoderId : DWORD;
+    NcEncoderIndex : DWORD;
+    NcEncoderType : E_NcEncoderType;
+    NcAxisId : DWORD;
+    NcAxisType : E_NcAxisType;
+    TcDriveObjectId : DWORD;
+    TcEncoderObjectId : DWORD;
+    TcAxisObjectId : DWORD;
+END_STRUCT
+END_TYPE
 TYPE MC_BufferMode : (MC_Aborting, MC_Buffered, MC_BlendingLow, MC_BlendingPrevious, MC_BlendingNext, MC_BlendingHigh); END_TYPE
 TYPE MC_HomingMode : (MC_DefaultHoming, MC_Direct, MC_ForceCalibration, MC_ResetCalibration); END_TYPE
 TYPE E_JogMode : (MC_JOGMODE_STANDARD_SLOW, MC_JOGMODE_STANDARD_FAST, MC_JOGMODE_CONTINOUS, MC_JOGMODE_INCHING, MC_JOGMODE_INCHING_MODULO); END_TYPE
@@ -151,23 +215,6 @@ STRUCT
     NetId : STRING(23);
     Port : UINT;
     Channel : UINT;
-END_STRUCT
-END_TYPE
-
-TYPE ST_DriveAddress :
-STRUCT
-    NetID : T_AmsNetId;
-    NetIdBytes : ARRAY[0..5] OF BYTE;
-    SlaveAddress : T_AmsPort;
-    Channel : BYTE;
-    NcDriveId : DWORD;
-    NcDriveIndex : DWORD;
-    NcEncoderId : DWORD;
-    NcEncoderIndex : DWORD;
-    NcAxisId : DWORD;
-    TcDriveObjectId : DWORD;
-    TcEncoderObjectId : DWORD;
-    TcAxisObjectId : DWORD;
 END_STRUCT
 END_TYPE
 
@@ -356,6 +403,9 @@ VAR
     {attribute 'hide'} __override : LREAL := 100.0;
     {attribute 'hide'} __err : UDINT;
     {attribute 'hide'} __refused : UDINT;       // why the last command was not accepted
+    {attribute 'hide'} __parId : ARRAY[0..23] OF DINT;      // parameters that were written with MC_WriteParameter
+    {attribute 'hide'} __parValue : ARRAY[0..23] OF LREAL;
+    {attribute 'hide'} __parCount : INT;
     {attribute 'hide'} __mode : INT;            // 0 idle, 1 to a position, 2 at a velocity, 3 halting, 4 stopping, 5 homing
     {attribute 'hide'} __cmd : UDINT;           // counts the commands; a block knows its own number
     {attribute 'hide'} __target : LREAL;        // a position in mode 1, a velocity in mode 2
@@ -498,6 +548,61 @@ __power := enable;
 __enP := positive;
 __enN := negative;
 __override := LIMIT(0.0, override, 100.0);
+END_METHOD
+
+// An NC parameter of the axis. What the simulated axis has an answer for comes from the axis; what was
+// written before comes back as written; anything else is 0.
+METHOD __GetPar : LREAL
+VAR_INPUT
+    id : DINT;
+END_VAR
+VAR
+    i : INT;
+END_VAR
+i := 0;
+WHILE i < __parCount DO
+    IF __parId[i] = id THEN __GetPar := __parValue[i]; RETURN; END_IF
+    i := i + 1;
+END_WHILE
+CASE id OF
+    1, 2000: __GetPar := SEL(__mode = 1, __pos, __target);                 // commanded and target position
+    10, 11: __GetPar := __vel;
+    8, 9, 1003, 1008: __GetPar := Simulation.MaxVelocity;
+    12, 13, 1004: __GetPar := Simulation.Acceleration;
+    14, 15, 1005: __GetPar := Simulation.Deceleration;
+    1001, 1011: __GetPar := Simulation.JogVelocitySlow;
+    1002, 1010: __GetPar := Simulation.JogVelocityFast;
+    1000: __GetPar := 1.0;                                                 // the axis ID
+    2002: __GetPar := SEL(__mode = 1, 0.0, __target - __pos);             // remaining distance
+END_CASE
+END_METHOD
+
+METHOD __SetPar : BOOL
+VAR_INPUT
+    id : DINT;
+    value : LREAL;
+END_VAR
+VAR
+    i : INT;
+END_VAR
+// the settings the simulated axis has are changed themselves
+CASE id OF
+    8, 9, 1003, 1008: Simulation.MaxVelocity := value; __SetPar := TRUE; RETURN;
+    12, 13, 1004: Simulation.Acceleration := value; __SetPar := TRUE; RETURN;
+    14, 15, 1005: Simulation.Deceleration := value; __SetPar := TRUE; RETURN;
+    1001, 1011: Simulation.JogVelocitySlow := value; __SetPar := TRUE; RETURN;
+    1002, 1010: Simulation.JogVelocityFast := value; __SetPar := TRUE; RETURN;
+END_CASE
+i := 0;
+WHILE i < __parCount DO
+    IF __parId[i] = id THEN __parValue[i] := value; __SetPar := TRUE; RETURN; END_IF
+    i := i + 1;
+END_WHILE
+IF __parCount > 23 THEN RETURN; END_IF
+__parId[__parCount] := id;
+__parValue[__parCount] := value;
+__parCount := __parCount + 1;
+__SetPar := TRUE;
 END_METHOD
 
 METHOD __Reset : BOOL
@@ -838,6 +943,7 @@ END_VAR
 VAR_OUTPUT
     Done : BOOL;
     Busy : BOOL;
+    Active : BOOL;
     CommandAborted : BOOL;
     Error : BOOL;
     ErrorID : UDINT;
@@ -884,6 +990,7 @@ IF Busy THEN
         Busy := FALSE; Done := TRUE;
     END_IF
 END_IF
+Active := Busy;
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK MC_SetPosition
@@ -914,4 +1021,275 @@ END_FUNCTION_BLOCK
 ${readBlock('MC_ReadActualPosition', '    ErrorID : UDINT;\n    Position : LREAL;', '    Position := Axis.NcToPlc.ActPos;')}${readBlock('MC_ReadActualVelocity', '    ErrorID : UDINT;\n    ActualVelocity : LREAL;', '    ActualVelocity := Axis.NcToPlc.ActVelo;')}${readBlock('MC_ReadAxisError', '    ErrorID : UDINT;\n    AxisErrorID : DWORD;', '    AxisErrorID := Axis.NcToPlc.ErrorCode;')}${readBlock('MC_ReadStatus',
   `    ErrorId : UDINT;\n${STATUS_BOOLS.map(b => `    ${b} : BOOL;`).join('\n')}\n    Status : ST_AxisStatus;`,
   `    Axis.ReadStatus();\n    Status := Axis.Status;\n${STATUS_BOOLS.map(b => `    ${b} := Axis.Status.${b};`).join('\n')}`)}
+
+// ───────── parameters of the axis ─────────
+// The simulated axis answers for the positions, velocities and limits it has. A parameter that
+// was written is read back as written. Any other parameter reads as 0: there is no NC behind it.
+
+FUNCTION_BLOCK MC_ReadParameter
+${AXIS}
+VAR_INPUT
+    Enable : BOOL;
+    ParameterNumber : MC_AxisParameter;
+    ReadMode : E_ReadMode := READMODE_ONCE;
+END_VAR
+VAR_OUTPUT
+    Valid : BOOL;
+    Busy : BOOL;
+    Error : BOOL;
+    ErrorID : DWORD;
+    Value : LREAL;
+END_VAR
+Busy := FALSE;
+Error := FALSE;
+ErrorID := 0;
+IF Enable THEN
+    IF NOT Valid OR ReadMode = READMODE_CYCLIC THEN Value := Axis.__GetPar(ParameterNumber); END_IF
+    Valid := TRUE;
+ELSE
+    Valid := FALSE;
+END_IF
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK MC_ReadBoolParameter
+${AXIS}
+VAR_INPUT
+    Enable : BOOL;
+    ParameterNumber : MC_AxisParameter;
+    ReadMode : E_ReadMode := READMODE_ONCE;
+END_VAR
+VAR_OUTPUT
+    Valid : BOOL;
+    Busy : BOOL;
+    Error : BOOL;
+    ErrorID : UDINT;
+    Value : BOOL;
+END_VAR
+Busy := FALSE;
+Error := FALSE;
+ErrorID := 0;
+IF Enable THEN
+    IF NOT Valid OR ReadMode = READMODE_CYCLIC THEN Value := Axis.__GetPar(ParameterNumber) <> 0.0; END_IF
+    Valid := TRUE;
+ELSE
+    Valid := FALSE;
+END_IF
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK MC_WriteParameter
+${AXIS}
+VAR_INPUT
+    Execute : BOOL;
+    ParameterNumber : MC_AxisParameter;
+    Value : LREAL;
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;
+    Busy : BOOL;
+    Error : BOOL;
+    ErrorID : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF Execute AND NOT _last THEN
+    Error := NOT Axis.__SetPar(ParameterNumber, Value);
+    IF Error THEN ErrorID := 16#4B06; ELSE ErrorID := 0; END_IF
+    Done := NOT Error;
+ELSIF NOT Execute THEN
+    Done := FALSE; Error := FALSE; ErrorID := 0;
+END_IF
+Busy := FALSE;
+_last := Execute;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK MC_WriteBoolParameter
+${AXIS}
+VAR_INPUT
+    Execute : BOOL;
+    ParameterNumber : MC_AxisParameter;
+    Value : BOOL;
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;
+    Busy : BOOL;
+    Error : BOOL;
+    ErrorID : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF Execute AND NOT _last THEN
+    Error := NOT Axis.__SetPar(ParameterNumber, BOOL_TO_LREAL(Value));
+    IF Error THEN ErrorID := 16#4B06; ELSE ErrorID := 0; END_IF
+    Done := NOT Error;
+ELSIF NOT Execute THEN
+    Done := FALSE; Error := FALSE; ErrorID := 0;
+END_IF
+Busy := FALSE;
+_last := Execute;
+END_FUNCTION_BLOCK
+
+// Which drive, encoder and NC axis stand behind the axis: here a simulated encoder and a continuous axis.
+FUNCTION_BLOCK MC_ReadDriveAddress
+${AXIS}
+VAR_INPUT
+    Execute : BOOL;
+END_VAR
+VAR_OUTPUT
+    Done : BOOL;
+    Busy : BOOL;
+    Error : BOOL;
+    ErrorID : DWORD;
+    DriveAddress : ST_DriveAddress;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF Execute AND NOT _last THEN
+    DriveAddress.NcAxisId := 1;
+    DriveAddress.NcAxisType := NcAxisType_Continious;
+    DriveAddress.NcEncoderId := 1;
+    DriveAddress.NcEncoderType := NcEncoderType_Simulation;
+    DriveAddress.NcDriveId := 1;
+    Done := TRUE;
+ELSIF NOT Execute THEN
+    Done := FALSE;
+END_IF
+Busy := FALSE;
+_last := Execute;
+END_FUNCTION_BLOCK
+
+// ───────── a move to a position within one turn ─────────
+// The turn is 360. In the positive or negative direction Position may be more than that: each
+// further 360 is a full turn on top. A target that is where the axis stands gives no motion.
+${executeBlock({
+  name: 'MC_MoveModulo',
+  inputs: `    Position : LREAL;
+    Velocity : LREAL;
+    Acceleration : LREAL;
+    Deceleration : LREAL;
+    Jerk : LREAL;
+    Direction : MC_Direction := MC_Shortest_Way;
+    BufferMode : MC_BufferMode;
+    Options : ST_MoveOptions;`,
+  vars: `    {attribute 'hide'} _q : LINT;
+    {attribute 'hide'} _cur : LREAL;
+    {attribute 'hide'} _want : LREAL;
+    {attribute 'hide'} _turns : LREAL;
+    {attribute 'hide'} _d : LREAL;`,
+  start: `_q := LREAL_TO_LINT(Axis.__pos / 360.0); IF LINT_TO_LREAL(_q) > Axis.__pos / 360.0 THEN _q := _q - 1; END_IF
+    _cur := Axis.__pos - LINT_TO_LREAL(_q) * 360.0;
+    _q := LREAL_TO_LINT(ABS(Position) / 360.0); IF LINT_TO_LREAL(_q) > ABS(Position) / 360.0 THEN _q := _q - 1; END_IF
+    _want := ABS(Position) - LINT_TO_LREAL(_q) * 360.0;
+    _turns := LINT_TO_LREAL(_q) * 360.0;
+    _d := _want - _cur;
+    IF Position < 0.0 OR (Direction = MC_Shortest_Way AND Position >= 360.0) THEN
+        _id := Axis.__Refuse(16#4B06);          // no negative target, and no full turns on the shortest way
+    ELSIF Direction = MC_Positive_Direction THEN
+        IF _d < 0.0 THEN _d := _d + 360.0; END_IF
+        _id := Axis.__Start(1, Axis.__pos + _d + _turns, Velocity, Acceleration, Deceleration);
+    ELSIF Direction = MC_Negative_Direction THEN
+        IF _d > 0.0 THEN _d := _d - 360.0; END_IF
+        _id := Axis.__Start(1, Axis.__pos + _d - _turns, Velocity, Acceleration, Deceleration);
+    ELSIF Direction = MC_Shortest_Way THEN
+        IF _d > 180.0 THEN _d := _d - 360.0; ELSIF _d < -180.0 THEN _d := _d + 360.0; END_IF
+        _id := Axis.__Start(1, Axis.__pos + _d, Velocity, Acceleration, Deceleration);
+    ELSE
+        _id := Axis.__Refuse(16#4B05);
+    END_IF`,
+})}
+// ───────── torque ─────────
+// The simulated axis has no load and no motor, so there is no torque to control. What this block
+// does: the axis runs at the velocity limit in the direction of the torque (it stands still when no
+// limit is given), and InTorque comes after the time the ramp would take.
+FUNCTION_BLOCK MC_TorqueControl
+${AXIS}
+VAR_INPUT
+    Execute : BOOL;
+    ContinuousUpdate : BOOL;
+    Relative : BOOL;
+    Torque : LREAL;
+    TorqueRamp : LREAL;
+    VelocityLimitHigh : LREAL;
+    VelocityLimitLow : LREAL;
+    BufferMode : MC_BufferMode;
+    Options : ST_TorqueControlOptions;
+END_VAR
+VAR_OUTPUT
+    InTorque : BOOL;
+    Busy : BOOL;
+    Active : BOOL;
+    CommandAborted : BOOL;
+    Error : BOOL;
+    ErrorID : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+    {attribute 'hide'} _id : UDINT;
+    {attribute 'hide'} _v : LREAL;
+    {attribute 'hide'} _ramp : TON;
+END_VAR
+IF Execute AND NOT _last THEN
+    InTorque := FALSE; CommandAborted := FALSE; Error := FALSE; ErrorID := 0;
+    IF Torque >= 0.0 THEN _v := VelocityLimitHigh; ELSE _v := VelocityLimitLow; END_IF
+    IF ABS(_v) > 0.0 THEN
+        _id := Axis.__Start(2, _v, ABS(_v), 0.0, 0.0);
+    ELSE
+        _id := Axis.__Start(3, 0.0, 0.0, 0.0, 0.0);
+    END_IF
+    IF _id = 0 THEN
+        Busy := FALSE; Error := TRUE; ErrorID := Axis.__refused;
+    ELSE
+        Busy := TRUE;
+    END_IF
+    _ramp(IN := FALSE);
+END_IF
+IF Busy THEN
+    IF Axis.__err <> 0 THEN
+        Busy := FALSE; InTorque := FALSE; Error := TRUE; ErrorID := Axis.__err;
+    ELSIF ABS(_v) > 0.0 AND Axis.__cmd <> _id THEN
+        Busy := FALSE; InTorque := FALSE; CommandAborted := TRUE;
+    ELSE
+        IF TorqueRamp > 0.0 THEN
+            _ramp(IN := TRUE, PT := LREAL_TO_TIME(ABS(Torque) / TorqueRamp * 1000.0));
+            InTorque := _ramp.Q;
+        ELSE
+            InTorque := TRUE;
+        END_IF
+    END_IF
+END_IF
+Active := Busy;
+_last := Execute;
+END_FUNCTION_BLOCK
+
+// ───────── Tc2_MC2_Drive ─────────
+// Resets the drive (S-0-0099). Here: what MC_Reset does to the simulated axis.
+FUNCTION_BLOCK FB_SoEReset
+VAR_INPUT
+    NetId : T_AmsNetId := '';
+    Execute : BOOL;
+    Timeout : TIME := T#10S;
+END_VAR
+${AXIS}
+VAR_OUTPUT
+    Busy : BOOL;
+    Error : BOOL;
+    AdsErrId : UINT;
+    SercosErrId : UINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF Busy THEN
+    Busy := FALSE;
+    Axis.__Reset();
+ELSIF Execute AND NOT _last THEN
+    Busy := TRUE;
+    Error := FALSE;
+    AdsErrId := 0;
+    SercosErrId := 0;
+END_IF
+_last := Execute;
+END_FUNCTION_BLOCK
 `

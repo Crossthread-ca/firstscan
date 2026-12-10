@@ -3,10 +3,21 @@
 
 import type { Arg, Loc } from './ast'
 import type { Compiler, Ctx, Val } from './compiler'
+import { addressOf } from './bytes'
 import { NATIVES } from './libs/natives'
+import { JSON_NATIVES } from './libs/json'
+import { MQTT_NATIVES } from './libs/mqtt'
+import { NET_NATIVES } from './libs/tcpip'
+import { XML_NATIVES } from './libs/xml'
+import { ETHERCAT_NATIVES } from './libs/ethercat'
+import { EVENT_NATIVES } from './libs/eventlogger'
+import { TESTFW_NATIVES } from './libs/testframework'
+import { SYSFILE_NATIVES } from './libs/sysfile'
+import { OPCUA_NATIVES } from './libs/opcua'
 import {
   ELEMENTARY, Ref, T, fmtReal, fmtTime, isIntLike, isNum, roundHalfAway, sizeOf, strType, typeName, wrapFor,
   type Frame, type Getter, type IntType, type Type,
+  typeClass,
 } from './types'
 
 const NOFRAME: Frame = { self: {}, loc: {} }
@@ -69,6 +80,9 @@ function commonOf(c: Compiler, vals: Val[], loc: Loc, fn: string): Type | null {
     else if (t.k === 'time' && b.k === 'time' && t.name === b.name) { /* same */ }
     else if (t.k === 'bool' && b.k === 'bool') { /* same */ }
     else if (t === b) { /* same struct etc. */ }
+    // a pointer or an interface, or 0 for none
+    else if ((t.k === 'pointer' || t.k === 'itf') && ((b.k === 'anyint' && vals[i].cv === 0) || b.k === t.k)) { /* stays */ }
+    else if (t.k === 'anyint' && cv === 0 && (b.k === 'pointer' || b.k === 'itf')) { t = b; cv = undefined }
     else { c.err(loc, `${fn} cannot mix ${typeName(t)} and ${typeName(b)}`); return null }
   }
   if (t.k === 'anyint') return T.DINT
@@ -103,7 +117,9 @@ function shift(name: string, f: (v: number, n: number, bits: number) => number):
   }
 }
 
-function strFn(name: string, params: string[], kinds: string, result: 'str' | 'int', f: (...x: any[]) => any): Def {
+const WSTR255 = strType(255, true)
+
+function strFn(name: string, params: string[], kinds: string, result: 'str' | 'int' | 'wstr', f: (...x: any[]) => any): Def {
   return {
     params,
     impl: (c, a, _ctx, loc) => {
@@ -111,8 +127,8 @@ function strFn(name: string, params: string[], kinds: string, result: 'str' | 'i
         if (kinds[i] === 's' ? !strArg(c, a[i], loc, name) : !intArg(c, a[i], loc, name)) return c.bad()
       }
       const gs = a.map(x => x.get)
-      const t = result === 'str' ? STR255 : T.INT
-      const cut = result === 'str' ? (s: string) => (s.length > 255 ? s.slice(0, 255) : s) : (x: any) => x
+      const t = result === 'str' ? STR255 : result === 'wstr' ? WSTR255 : T.INT
+      const cut = result !== 'int' ? (s: string) => (s.length > 255 ? s.slice(0, 255) : s) : (x: any) => x
       let get: Getter
       if (gs.length === 1) get = fr => cut(f(gs[0](fr)))
       else if (gs.length === 2) get = fr => cut(f(gs[0](fr), gs[1](fr)))
@@ -157,10 +173,6 @@ function logFn(name: string, kind: 's' | 'd' | 'f'): Def {
   }
 }
 
-const unsupported = (name: string, why: string): Def => ({
-  params: [], variadic: true, lazy: true,
-  impl: (c, _a, _ctx, loc) => { c.err(loc, `${name} is not available in FirstScan. ${why}`); return c.bad() },
-})
 
 const DEFS: Record<string, Def> = {
   abs: {
@@ -249,6 +261,16 @@ const DEFS: Record<string, Def> = {
   delete: strFn('DELETE', ['str', 'len', 'pos'], 'sii', 'str', (s: string, len: number, pos: number) => (pos < 1 || len <= 0 ? s : s.slice(0, pos - 1) + s.slice(pos - 1 + len))),
   replace: strFn('REPLACE', ['str1', 'str2', 'l', 'p'], 'ssii', 'str', (a: string, b: string, l: number, p: number) => (p < 1 ? a : a.slice(0, p - 1) + b + a.slice(p - 1 + Math.max(0, l)))),
   find: strFn('FIND', ['str1', 'str2'], 'ss', 'int', (a: string, b: string) => (b === '' ? 0 : a.indexOf(b) + 1)),
+  // the same for WSTRING
+  wlen: strFn('WLEN', ['str'], 's', 'int', (s: string) => s.length),
+  wleft: strFn('WLEFT', ['str', 'size'], 'si', 'wstr', (s: string, n: number) => s.slice(0, Math.max(0, n))),
+  wright: strFn('WRIGHT', ['str', 'size'], 'si', 'wstr', (s: string, n: number) => (n <= 0 ? '' : s.slice(-n))),
+  wmid: strFn('WMID', ['str', 'len', 'pos'], 'sii', 'wstr', (s: string, len: number, pos: number) => (pos < 1 ? '' : s.substr(pos - 1, Math.max(0, len)))),
+  wconcat: strFn('WCONCAT', ['str1', 'str2'], 'ss', 'wstr', (a: string, b: string) => a + b),
+  winsert: strFn('WINSERT', ['str1', 'str2', 'pos'], 'ssi', 'wstr', (a: string, b: string, pos: number) => { const p = Math.max(0, Math.min(a.length, pos)); return a.slice(0, p) + b + a.slice(p) }),
+  wdelete: strFn('WDELETE', ['str', 'len', 'pos'], 'sii', 'wstr', (s: string, len: number, pos: number) => (pos < 1 || len <= 0 ? s : s.slice(0, pos - 1) + s.slice(pos - 1 + len))),
+  wreplace: strFn('WREPLACE', ['str1', 'str2', 'l', 'p'], 'ssii', 'wstr', (a: string, b: string, l: number, p: number) => (p < 1 ? a : a.slice(0, p - 1) + b + a.slice(p - 1 + Math.max(0, l)))),
+  wfind: strFn('WFIND', ['str1', 'str2'], 'ss', 'int', (a: string, b: string) => (b === '' ? 0 : a.indexOf(b) + 1)),
   f_toucase: strFn('F_ToUCase', ['in'], 's', 'str', (s: string) => s.toUpperCase()),
   f_tolcase: strFn('F_ToLCase', ['in'], 's', 'str', (s: string) => s.toLowerCase()),
   f_ltrim: strFn('F_LTrim', ['in'], 's', 'str', (s: string) => s.replace(/^ +/, '')),
@@ -262,6 +284,8 @@ const DEFS: Record<string, Def> = {
       const t = r.r === 'val' || r.r === 'type' ? r.t : null
       if (!t) { c.err(loc, 'SIZEOF takes a variable or a type'); return c.bad() }
       if (t.k === 'error') return c.bad()
+      // ARRAY[*]: the size of the array that was handed in
+      if (t.k === 'array' && t.open && r.r === 'val' && r.slot) { const slot = r.slot; return val(T.UDINT, fr => { const a = slot.get(fr)?.t; return a ? sizeOf(a) : 0 }) }
       return val(T.ANYINT, () => 0, sizeOf(t))
     },
   },
@@ -283,8 +307,10 @@ const DEFS: Record<string, Def> = {
     params: ['arr', 'dim'],
     impl: (c, a, _ctx, loc) => {
       if (a[0].t.k !== 'array' || a[1].cv === undefined) { if (a[0].t.k !== 'error') c.err(loc, 'LOWER_BOUND takes an array and a constant dimension number'); return c.bad() }
-      const d = a[0].t.dims[a[1].cv - 1]
+      const n = a[1].cv - 1, d = a[0].t.dims[n]
       if (!d) { c.err(loc, `This array has no dimension ${a[1].cv}`); return c.bad() }
+      // ARRAY[*]: ask the array that was handed in
+      if (a[0].t.open) { const slot = a[0].slot; if (!slot) return c.bad(); return val(T.DINT, fr => c.openDims(slot.get(fr), 'The array')[n].lo) }
       return val(T.DINT, () => 0, d.lo)
     },
   },
@@ -292,8 +318,9 @@ const DEFS: Record<string, Def> = {
     params: ['arr', 'dim'],
     impl: (c, a, _ctx, loc) => {
       if (a[0].t.k !== 'array' || a[1].cv === undefined) { if (a[0].t.k !== 'error') c.err(loc, 'UPPER_BOUND takes an array and a constant dimension number'); return c.bad() }
-      const d = a[0].t.dims[a[1].cv - 1]
+      const n = a[1].cv - 1, d = a[0].t.dims[n]
       if (!d) { c.err(loc, `This array has no dimension ${a[1].cv}`); return c.bad() }
+      if (a[0].t.open) { const slot = a[0].slot; if (!slot) return c.bad(); return val(T.DINT, fr => c.openDims(slot.get(fr), 'The array')[n].hi) }
       return val(T.DINT, () => 0, d.hi)
     },
   },
@@ -304,6 +331,51 @@ const DEFS: Record<string, Def> = {
       if (!a[0].slot) { c.err(loc, '__ISVALIDREF takes a REFERENCE TO variable'); return c.bad() }
       const s = a[0].slot.get
       return val(T.BOOL, fr => s(fr) instanceof Ref)
+    },
+  },
+  // __QUERYPOINTER(itf, p): a pointer to the function block behind an interface variable
+  __querypointer: {
+    params: ['from', 'to'],
+    impl: (c, a, _ctx, loc) => {
+      const [from, to] = a
+      if (from.t.k === 'error' || to.t.k === 'error') return c.bad()
+      if (to.t.k !== 'pointer' || !to.set) { c.err(loc, 'The second value of __QUERYPOINTER must be a pointer variable'); return c.bad() }
+      if (from.t.k !== 'itf') { c.err(loc, 'The first value of __QUERYPOINTER must be an interface variable'); return c.bad() }
+      const g = from.get, set = to.set, want = to.t.to
+      return val(T.BOOL, fr => {
+        const o = g(fr)
+        // the pointer must fit what is behind the interface: a pointer to another kind of block stays 0
+        if (o && (want.k !== 'fb' || c.isDerived(o.$t, want.pou))) { set(fr, new Ref({ v: o }, 'v', o.$t.type)); return true }
+        set(fr, null)
+        return false
+      })
+    },
+  },
+  // __VARINFO(x): what is known about a variable, as a __SYSTEM.VAR_INFO
+  __varinfo: {
+    params: ['x'], lazy: true,
+    impl: (c, _a, ctx, loc, raw) => {
+      if (raw.length !== 1 || !raw[0].value) { c.err(loc, '__VARINFO takes one variable'); return c.bad() }
+      const e = raw[0].value
+      const v = c.expr(e, { ...ctx, noProbe: true })
+      if (v.t.k === 'error') return c.bad()
+      const info = c.resolveType({ k: 'name', name: 'var_info', raw: 'VAR_INFO', loc }, ctx.file)
+      if (info.k !== 'struct') return c.bad()
+      const t = v.t.k === 'anyint' ? T.DINT : v.t.k === 'anyreal' ? T.LREAL : v.t
+      // the name as it is written: the last part of fbAxis.stStatus.bReady
+      const symbol = (e.k === 'name' || e.k === 'member' ? e.raw : c.files[ctx.file]?.text.slice(e.loc.pos, e.loc.end) ?? '').slice(0, 39)
+      const size = sizeOf(t), elem = t.k === 'array' ? t.elem : t
+      // local: the first name belongs to the block or the call this code is in
+      let root = e
+      while (root.k === 'member' || root.k === 'index' || root.k === 'deref') root = root.obj
+      const local = root.k === 'name' && !!(ctx.call?.byName.has(root.name) || ctx.pou?.byName.has(root.name))
+      const fixed = {
+        byteoffset: 0, area: 0, bitno: t.k === 'bool' ? 0 : -1, bitsize: Math.min(size * 8, 32767), bitaddress: 0,
+        typeclass: typeClass(t), typename: typeName(t).slice(0, 79), numelements: t.k === 'array' ? t.size : 1,
+        basetypeclass: typeClass(elem), elembitsize: sizeOf(elem) * 8, memoryarea: local ? 1 : 0, symbol, comment: '',
+      }
+      const ref = v.ref
+      return { r: 'val', t: info, get: fr => ({ ...fixed, byteaddress: ref ? addressOf(safeRef(ref, fr)) >>> 0 : 0 }) }
     },
   },
   __queryinterface: {
@@ -336,18 +408,46 @@ const DEFS: Record<string, Def> = {
       })
     },
   },
-  memcpy: unsupported('MEMCPY', 'It copies raw memory, which does not exist here. Assign the variable instead: structs and arrays copy with :='),
-  memset: unsupported('MEMSET', 'It writes raw memory, which does not exist here. Use a FOR loop or assign an empty struct'),
-  memmove: unsupported('MEMMOVE', 'It copies raw memory, which does not exist here. Assign the variable instead'),
-  memcmp: unsupported('MEMCMP', 'It compares raw memory, which does not exist here. Compare the members instead'),
-  __new: unsupported('__NEW', 'Dynamic memory is not simulated. Declare the instance in VAR instead'),
-  __delete: unsupported('__DELETE', 'Dynamic memory is not simulated'),
+  // __NEW(type) makes one value and gives a pointer to it; __NEW(type, n) makes n in a row.
+  __new: {
+    params: ['type', 'n'], lazy: true,
+    impl: (c, _a, ctx, loc, raw) => {
+      if (raw.length < 1 || raw.length > 2 || !raw[0].value) { c.err(loc, '__NEW takes a type, and optionally how many: __NEW(INT) or __NEW(INT, 10)'); return c.bad() }
+      const r = c.resolve(raw[0].value, { ...ctx, noProbe: true })
+      if (r.r !== 'type') { c.err(loc, '__NEW takes a type first, like __NEW(INT) or __NEW(ST_Record, 10)'); return c.bad() }
+      const t = r.t
+      if (t.k === 'error') return c.bad()
+      if (t.k === 'fb') { c.err(loc, '__NEW of a function block is not available in FirstScan. Declare the instance in VAR instead'); return c.bad() }
+      const make = c.defaultOf(t)
+      if (raw.length === 1) return val({ k: 'pointer', to: t }, () => new Ref({ v: make() }, 'v', t))
+      const n = c.expr(raw[1].value!, ctx)
+      if (n.t.k === 'error') return c.bad()
+      if (!isIntLike(n.t)) { c.err(loc, `__NEW needs a whole number for how many, but it was given ${typeName(n.t)}`); return c.bad() }
+      const count = n.get
+      return val({ k: 'pointer', to: t }, fr => {
+        const k = count(fr)
+        if (k < 1 || k > 1_000_000) c.fault(`__NEW was asked for ${k} elements. It gives between 1 and 1,000,000`)
+        return new Ref(Array.from({ length: k }, () => make()), 0, t)
+      })
+    },
+  },
+  // __DELETE(p) lets go of what __NEW gave and sets the pointer to 0.
+  __delete: {
+    params: ['p'],
+    impl: (c, a, _ctx, loc) => {
+      if (a[0].t.k === 'error') return c.bad()
+      if (a[0].t.k !== 'pointer' || !a[0].set) { c.err(loc, '__DELETE takes a pointer variable'); return c.bad() }
+      const set = a[0].set
+      return val(T.BOOL, fr => { set(fr, null); return true })
+    },
+  },
 }
 DEFS.real_to_fmtstr = DEFS.lreal_to_fmtstr
 // the native parts of the libraries in ./libs
-Object.assign(DEFS, NATIVES)
+Object.assign(DEFS, NATIVES, JSON_NATIVES, MQTT_NATIVES, NET_NATIVES, XML_NATIVES, ETHERCAT_NATIVES, EVENT_NATIVES, TESTFW_NATIVES, SYSFILE_NATIVES, OPCUA_NATIVES)
 
-const CONV_SRC = new Set(Object.keys(ELEMENTARY))
+// ANY_TO_INT(x) converts from whatever x is
+const CONV_SRC = new Set([...Object.keys(ELEMENTARY), 'any'])
 function convTarget(name: string): Type | null {
   let m = /^to_([a-z_]+)$/.exec(name)
   if (m && ELEMENTARY[m[1]]) return ELEMENTARY[m[1]]
@@ -360,7 +460,7 @@ export function isBuiltin(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(DEFS, name) || convTarget(name) !== null
 }
 
-export function builtinNames(): string[] { return Object.keys(DEFS).filter(n => !n.startsWith('__') && !n.startsWith('mem')) }
+export function builtinNames(): string[] { return Object.keys(DEFS).filter(n => !n.startsWith('__')) }
 
 function parseNum(s: string): number {
   const t = s.trim().replace(/_/g, '')
@@ -445,6 +545,9 @@ function convert(c: Compiler, name: string, to: Type, a: Val, loc: Loc): Val {
   }
 }
 
+/** A reference that is not bound has no place: that is 0, not a fault. */
+function safeRef(ref: (fr: Frame) => Ref | null, fr: Frame): Ref | null { try { return ref(fr) } catch { return null } }
+
 export function compileBuiltin(c: Compiler, name: string, args: Arg[], ctx: Ctx, loc: Loc): Val {
   const conv = Object.prototype.hasOwnProperty.call(DEFS, name) ? null : convTarget(name)
   if (conv) {
@@ -463,7 +566,10 @@ export function compileBuiltin(c: Compiler, name: string, args: Arg[], ctx: Ctx,
       const i = def.params.indexOf(a.name)
       if (i < 0) { c.err({ ...a.loc, file: ctx.file }, `${NAME} has no input "${a.name}". Its inputs are: ${def.params.join(', ').toUpperCase()}`); if (a.value) c.expr(a.value, ctx); continue }
       ordered[i] = a
-    } else ordered[pos++] = a
+    } else {
+      while (ordered[pos]) pos++           // a value without a name takes the next input not given by name
+      ordered[pos++] = a
+    }
   }
   const want = def.min ?? def.params.length
   const have = ordered.filter(a => a && a.value).length

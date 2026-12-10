@@ -164,6 +164,25 @@ describe('examples', () => {
     expect(get('MAIN.nMoves')).toBeGreaterThan(moves)
   })
 
+  it('the telemetry example sends a reading as JSON over MQTT and reads it back', () => {
+    const { plc } = build('telemetry')
+    const get = (path: string) => plc.lookup(path)!.get()
+    const heard: string[] = []
+    plc.mqtt.onPublish(m => heard.push(`${m.topic} ${m.text.replace(/\0+$/, '')}`))
+    for (let i = 0; i < 520; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect(get('MAIN.nSent')).toBe(5)
+    expect(get('MAIN.nReceived')).toBe(5)
+    expect(heard[0]).toMatch(/^plant\/TK-101\/reading \{"sTag":"TK-101","fLevel":[\d.]+,"bFilling":true,"nCount":1\}$/)
+    expect(get('MAIN.sIn')).toBe(get('MAIN.sOut'))
+    // the level that came back is the one that was sent, a moment ago
+    expect(Math.abs(get('MAIN.fLevelIn') - get('MAIN.stNow.fLevel'))).toBeLessThan(1.5)
+    // from outside, as a test or the page would: a reading for another tank arrives the same way
+    plc.mqtt.publish('plant/TK-202/reading', '{"sTag":"TK-202","fLevel":12.5,"bFilling":false,"nCount":9}')
+    plc.scan(); plc.scan()
+    expect(get('MAIN.fLevelIn')).toBe(12.5)
+  })
+
   it('the PID example brings the level to its setpoint, and back after a disturbance', () => {
     const { plc } = build('pid')
     const get = (path: string) => plc.lookup(path)!.get()

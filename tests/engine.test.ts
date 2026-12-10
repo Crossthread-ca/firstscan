@@ -255,7 +255,11 @@ describe('compile errors read like help', () => {
     expect(firstError(prog('n : INT;', 'IF n THEN n := 1; END_IF'))).toMatch(/IF needs a BOOL condition/)
   })
   it('literal out of range', () => {
-    expect(firstError(prog('n : SINT;', 'n := 200;'))).toMatch(/200 does not fit in SINT/)
+    expect(firstError(prog('n : SINT;', 'n := 300;'))).toMatch(/300 does not fit in SINT/)
+    // one that fits the unsigned type of the same size is a warning, as in TwinCAT, and wraps
+    const plc = run(prog('n : SINT; step : INT;', 'n := 200; step := 37000;'))
+    expect(errors(plc)).toEqual([])
+    expect(warnings(plc)).toEqual(['200 is stored in SINT, which goes up to 127: it becomes -56', '37000 is stored in INT, which goes up to 32767: it becomes -28536'])
   })
   it('number to TIME', () => {
     expect(firstError(prog('t : TIME;', 't := 100;'))).toMatch(/T#100ms/)
@@ -875,6 +879,40 @@ describe('online change', () => {
     expect(v(b, 'MAIN.x')).toBe(1)
     expect(v(b, 'MAIN.n')).toBe(5)
   })
+
+  it('keeps pointers, references and interface variables pointing at the same things', () => {
+    // they are set once, in the first cycle, as real programs do
+    const src = (step: number) => `INTERFACE I_Counter
+METHOD Hit : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Counter IMPLEMENTS I_Counter
+VAR
+    n : INT;
+END_VAR
+METHOD Hit : INT
+n := n + 1;
+Hit := n;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST_Pair : STRUCT a : INT; b : INT; END_STRUCT END_TYPE
+` + prog(`first : BOOL := TRUE; total : INT; pair : ST_Pair; list : ARRAY[1..3] OF INT;
+      c1, c2 : FB_Counter; itf : I_Counter; p : POINTER TO INT; pb : POINTER TO INT; pe : POINTER TO INT; r : REFERENCE TO INT; nothing : POINTER TO INT;`, `
+      IF first THEN
+        first := FALSE;
+        itf := c2; p := ADR(total); pb := ADR(pair.b); pe := ADR(list[2]); r REF= pair.a;
+      END_IF
+      itf.Hit();
+      p^ := p^ + ${step}; pb^ := pb^ + ${step}; pe^ := pe^ + ${step}; r := r + ${step};`)
+    const a = good(src(1), 10)
+    expect([v(a, 'MAIN.total'), v(a, 'MAIN.pair.a'), v(a, 'MAIN.pair.b'), v(a, 'MAIN.list'), v(a, 'MAIN.c2.n')]).toEqual([10, 10, 10, [0, 10, 0], 10])
+    const b = new Plc([{ name: 'MAIN.st', text: src(100) }])
+    b.adopt(a)
+    for (let i = 0; i < 2; i++) b.scan()
+    expect(b.fault).toBeNull()
+    expect([v(b, 'MAIN.total'), v(b, 'MAIN.pair.a'), v(b, 'MAIN.pair.b'), v(b, 'MAIN.list'), v(b, 'MAIN.c2.n'), v(b, 'MAIN.c1.n')]).toEqual([210, 210, 210, [0, 210, 0], 12, 0])
+    expect(v(b, 'MAIN.nothing')).toBeNull()
+  })
 })
 
 describe('the watch window API', () => {
@@ -898,5 +936,719 @@ describe('the watch window API', () => {
     const texts = plc.probes.map(p => plc.files[0].text.slice(p.pos, p.end))
     expect(texts).toContain('n')
     expect(plc.probes.find(p => plc.files[0].text.slice(p.pos, p.end) === 'n')!.get()).toBe(3)
+  })
+})
+
+describe('memory as bytes', () => {
+  it('copies between variables of the same type and the same size', () => {
+    const plc = good('TYPE ST_P : STRUCT a : INT; b : LREAL; c : STRING(10); d : ARRAY[0..2] OF BYTE; END_STRUCT END_TYPE\n' + prog('x, y : ST_P; n : UDINT; arr1, arr2 : ARRAY[1..4] OF DINT;', `
+      x.a := -5; x.b := 2.5; x.c := 'pump'; x.d[2] := 200; arr1[1] := 7; arr1[4] := -9;
+      n := MEMCPY(ADR(y), ADR(x), SIZEOF(x));
+      MEMCPY(destAddr := ADR(arr2), srcAddr := ADR(arr1), n := SIZEOF(arr1));`))
+    expect([v(plc, 'MAIN.y.a'), v(plc, 'MAIN.y.b'), v(plc, 'MAIN.y.c'), v(plc, 'MAIN.y.d')]).toEqual([-5, 2.5, 'pump', [0, 0, 200]])
+    expect(v(plc, 'MAIN.arr2')).toEqual([7, 0, 0, -9])
+    expect(v(plc, 'MAIN.n')).toBe(32)                      // 2 + 6 of padding + 8 + 11 + 3, rounded up to a multiple of 8
+  })
+
+  it('lays values out as a controller does: lowest byte first, members at their natural places', () => {
+    const plc = good('TYPE ST_Mix : STRUCT b : BYTE; w : WORD; d : DWORD; r : REAL; f : BOOL; END_STRUCT END_TYPE\n' + prog('m : ST_Mix; raw : ARRAY[0..15] OF BYTE; back : ST_Mix; bits : DWORD; one : REAL := 1.0; size : UDINT;', `
+      m.b := 16#11; m.w := 16#2233; m.d := 16#44556677; m.r := 1.0; m.f := TRUE;
+      size := SIZEOF(m);
+      MEMCPY(ADR(raw), ADR(m), SIZEOF(m));
+      MEMCPY(ADR(back), ADR(raw), SIZEOF(back));
+      MEMCPY(ADR(bits), ADR(one), 4);`))
+    expect(v(plc, 'MAIN.size')).toBe(16)
+    expect(v(plc, 'MAIN.raw')).toEqual([0x11, 0, 0x33, 0x22, 0x77, 0x66, 0x55, 0x44, 0, 0, 0x80, 0x3f, 1, 0, 0, 0])
+    expect([v(plc, 'MAIN.back.w'), v(plc, 'MAIN.back.d'), v(plc, 'MAIN.back.r'), v(plc, 'MAIN.back.f')]).toEqual([0x2233, 0x44556677, 1, true])
+    expect(v(plc, 'MAIN.bits')).toBe(0x3f800000)           // the bits of the REAL 1.0
+  })
+
+  it('fills, compares and moves', () => {
+    const plc = good(prog('a, b : ARRAY[0..7] OF BYTE; same, less, more : DINT; s : STRING(20) := \'hello\'; t : STRING(20);', `
+      MEMSET(ADR(a), 16#AA, SIZEOF(a));
+      MEMSET(destAddr := ADR(a), fillByte := 0, n := 4);
+      MEMCPY(ADR(b), ADR(a), 8);
+      same := MEMCMP(ADR(a), ADR(b), 8);
+      b[5] := 16#FF; more := MEMCMP(ADR(b), ADR(a), 8); less := MEMCMP(ADR(a), ADR(b), 8);
+      MEMMOVE(ADR(t), ADR(s), SIZEOF(s));`))
+    expect(v(plc, 'MAIN.a')).toEqual([0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa])
+    expect([v(plc, 'MAIN.same'), v(plc, 'MAIN.more'), v(plc, 'MAIN.less'), v(plc, 'MAIN.t')]).toEqual([0, 1, -1, 'hello'])
+  })
+
+  it('moves a pointer through an array, byte by byte or element by element', () => {
+    const plc = good(prog('buf : ARRAY[0..9] OF BYTE; p : POINTER TO BYTE; i : INT; nums : ARRAY[1..4] OF INT; pn : POINTER TO INT; sum : INT; w : WORD := 16#BEEF; third : INT;', `
+      p := ADR(buf);
+      FOR i := 0 TO 9 DO
+        p^ := INT_TO_BYTE(i * 3);
+        p := p + 1;
+      END_FOR
+      MEMCPY(ADR(buf) + 6, ADR(w), SIZEOF(w));
+      nums[1] := 10; nums[2] := 20; nums[3] := 30; nums[4] := 40;
+      pn := ADR(nums);
+      sum := pn^ + pn[1] + pn[3];
+      pn := pn + 2 * SIZEOF(INT);
+      third := pn^;
+      pn[1] := 99;`))
+    expect(v(plc, 'MAIN.buf')).toEqual([0, 3, 6, 9, 12, 15, 0xef, 0xbe, 24, 27])
+    expect([v(plc, 'MAIN.sum'), v(plc, 'MAIN.third'), v(plc, 'MAIN.nums')]).toEqual([70, 30, [10, 20, 30, 99]])
+  })
+
+  it('stops instead of reading or writing past the end', () => {
+    const over = run(prog('small : ARRAY[0..3] OF BYTE; big : ARRAY[0..7] OF BYTE;', 'MEMCPY(ADR(small), ADR(big), SIZEOF(big));'))
+    expect(over.fault?.msg).toBe('MEMCPY: 8 bytes were to be written, but what the pointer points to has room for only 4')
+    const past = run(prog('a : ARRAY[0..3] OF BYTE; p : POINTER TO BYTE; x : BYTE;', 'p := ADR(a); p := p + 4; x := p^;'))
+    expect(past.fault?.msg).toBe('The pointer points outside its array: element 4 of 4')
+    // behind a single variable there is nothing: the pointer may stand at its end, but not read there or go further
+    const single = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 2; n := p^;'))
+    expect(single.fault?.msg).toBe('The pointer is 2 bytes into a variable of 2 bytes: there are no 2 bytes to read there')
+    const further = run(prog('n : INT; p : POINTER TO INT;', 'p := ADR(n); p := p + 4;'))
+    expect(further.fault?.msg).toBe('The pointer was moved 4 bytes from the start of a variable that has 2 bytes')
+    const block = run(prog('t : TON; p : POINTER TO TON;', 'p := ADR(t); p := p + 1;'))
+    expect(block.fault?.msg).toMatch(/points to a function block or an interface/)
+    const zero = run(prog('p : POINTER TO BYTE; b : ARRAY[0..3] OF BYTE;', 'MEMCPY(p, ADR(b), 4);'))
+    expect(zero.fault?.msg).toMatch(/through a pointer that is 0/)
+  })
+
+  it('makes values with __NEW and lets them go with __DELETE', () => {
+    const plc = good(prog('p : POINTER TO UINT; q : POINTER TO LREAL; i : INT; total : UINT; gone : BOOL; f : LREAL;', `
+      p := __NEW(UINT, 5);
+      FOR i := 0 TO 4 DO p[i] := INT_TO_UINT(i * i); END_FOR
+      FOR i := 0 TO 4 DO total := total + p[i]; END_FOR
+      q := __NEW(LREAL); q^ := 1.5; f := q^ * 2;
+      __DELETE(p); __DELETE(q);
+      gone := p = 0 AND q = 0;`))
+    expect([v(plc, 'MAIN.total'), v(plc, 'MAIN.f'), v(plc, 'MAIN.gone')]).toEqual([30, 3, true])
+  })
+})
+
+describe('what the samples of Beckhoff do', () => {
+  it('accepts an output named twice when the second has nothing after =>, and empty brackets after a block', () => {
+    const plc = good(prog('t : TON(); q : BOOL; et : TIME;', 't(IN := TRUE, PT := T#1S, Q => q, ET => et, ET => );'), 3)
+    expect(v(plc, 'MAIN.et')).toBe(20)
+    expect(warnings(run(prog('t : TON; q, r : BOOL;', 't(IN := TRUE, Q => q, Q => r);')))[0]).toBe('"Q" is given twice in this call. The last one counts')
+  })
+
+  it('hands an output of one block to the VAR_IN_OUT of another', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Source\nVAR_OUTPUT n : INT := 5; END_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Double\nVAR_IN_OUT x : INT; END_VAR\nx := x * 2;\nEND_FUNCTION_BLOCK\n` + prog('s : FB_Source; d : FB_Double;', 'd(x := s.n);'), 2)
+    expect(v(plc, 'MAIN.s.n')).toBe(20)
+  })
+
+  it('stores a negative constant in an unsigned variable with a warning', () => {
+    const plc = run(prog('u : UINT; big : ULINT; b : BYTE;', 'u := -1; b := -2;'))
+    expect(errors(plc)).toEqual([])
+    expect(warnings(plc)).toEqual(['-1 is stored in UINT, which has no negative numbers: it becomes 65535', '-2 is stored in BYTE, which has no negative numbers: it becomes 254'])
+    expect([v(plc, 'MAIN.u'), v(plc, 'MAIN.b')]).toEqual([65535, 254])
+    expect(errors(run(prog('b : BYTE;', 'b := 300;')))[0]).toMatch(/300 does not fit in BYTE/)
+  })
+
+  it('allows a string of length 0 and knows S_OK', () => {
+    const plc = good(prog('s : STRING(0); hr : HRESULT := -1; ok : BOOL;', "s := 'abc'; hr := S_OK; ok := SUCCEEDED(hr) AND FAILED(E_FAIL);"))
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.hr'), v(plc, 'MAIN.ok')]).toEqual(['', 0, true])
+  })
+})
+
+describe('library projects the project refers to', () => {
+  const lib = (library: string, name: string, text: string) => ({ name: name + '.st', text, library })
+  const CORE = [
+    lib('Core', 'FB_Counter', `FUNCTION_BLOCK FB_Counter\nVAR_INPUT bUp : BOOL; END_VAR\nVAR_OUTPUT n : INT; END_VAR\nVAR last : BOOL; END_VAR\nIF bUp AND NOT last THEN n := n + Step(); END_IF\nlast := bUp;\nEND_FUNCTION_BLOCK`),
+    lib('Core', 'Step', `FUNCTION Step : INT\nStep := GVL.nStep;\nEND_FUNCTION`),
+    lib('Core', 'GVL', `VAR_GLOBAL\n  nStep : INT := 2;\n  nCoreOnly : INT := 7;\nEND_VAR`),
+    lib('Core', 'E_Mode', `TYPE E_Mode : (Idle, Busy, Done); END_TYPE`),
+    lib('Core', 'I_Named', `INTERFACE I_Named\nMETHOD Name : STRING\nEND_METHOD\nEND_INTERFACE`),
+    lib('Core', 'ST_Point', `TYPE ST_Point : STRUCT x, y : REAL; END_STRUCT END_TYPE`),
+    lib('Core', 'MAIN', `PROGRAM MAIN\nVAR n : INT; END_VAR\nn := n + 1000;\nEND_PROGRAM`),
+  ]
+  const compile = (text: string, extra: any[] = [], opts: any = {}) => new Plc([{ name: 'MAIN.st', text }, ...extra], opts)
+
+  it('uses what a library declares, with or without the name of the library', () => {
+    const plc = compile(`FUNCTION_BLOCK FB_Mine EXTENDS Core.FB_Counter IMPLEMENTS Core.I_Named\nSUPER^();\nMETHOD Name : STRING\nName := 'mine';\nEND_METHOD\nEND_FUNCTION_BLOCK\n` + prog(`
+      a : FB_Counter; b : Core.FB_Counter; c : FB_Mine; p : Core.ST_Point; q : ST_Point; mode : E_Mode; m2 : Core.E_Mode; tick : BOOL; step, viaList : INT; who : I_Named; name : STRING;`, `
+      tick := NOT tick;
+      a(bUp := tick); b(bUp := tick); c(bUp := tick);
+      p.x := 1.5; q := p;
+      mode := Busy; m2 := Core.E_Mode.Done;
+      step := Core.Step(); viaList := Core.GVL.nStep + nCoreOnly;
+      who := c; name := who.Name();`), CORE)
+    expect(errors(plc)).toEqual([])
+    for (let i = 0; i < 4; i++) plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.a.n'), v(plc, 'MAIN.b.n'), v(plc, 'MAIN.c.n'), v(plc, 'MAIN.q.x'), v(plc, 'MAIN.mode'), v(plc, 'MAIN.m2')]).toEqual([4, 4, 4, 1.5, 1, 2])
+    expect([v(plc, 'MAIN.step'), v(plc, 'MAIN.viaList'), v(plc, 'MAIN.name')]).toEqual([2, 9, 'mine'])
+    // the library's own MAIN does not run, and its list is shown under the library's name
+    expect(plc.entry.map(p => p.raw)).toEqual(['MAIN'])
+    expect(plc.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.GVL'])
+    expect(v(plc, 'Core.GVL.nStep')).toBe(2)
+  })
+
+  it('lets the project and a library use the same name, each seeing its own', () => {
+    const plc = compile(`FUNCTION Step : INT\nStep := 10;\nEND_FUNCTION\nTYPE ST_Point : STRUCT a, b, c : INT; END_STRUCT END_TYPE\n` + prog(`
+      a : FB_Counter; mine : ST_Point; theirs : Core.ST_Point; s1, s2 : INT; tick : BOOL; nStep : INT := 50;`, `
+      tick := NOT tick; a(bUp := tick);
+      s1 := Step(); s2 := Core.Step();
+      mine.c := 3; theirs.y := 2.5;`), [...CORE, { name: 'GVL.st', text: 'VAR_GLOBAL\n  nStep : INT := 99;\n  nMine : INT := 1;\nEND_VAR' }])
+    expect(errors(plc)).toEqual([])
+    for (let i = 0; i < 2; i++) plc.scan()
+    // the library's block still counts in the library's steps of 2, not the project's 10 or 99
+    expect([v(plc, 'MAIN.a.n'), v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.mine.c'), v(plc, 'MAIN.theirs.y')]).toEqual([2, 10, 2, 3, 2.5])
+    expect([v(plc, 'GVL.nStep'), v(plc, 'Core.GVL.nStep')]).toEqual([99, 2])
+  })
+
+  it('keeps two libraries apart and searches them in the order given', () => {
+    const other = [
+      lib('Other', 'Step', `FUNCTION Step : INT\nStep := 5;\nEND_FUNCTION`),
+      lib('Other', 'FB_Twice', `FUNCTION_BLOCK FB_Twice\nVAR_OUTPUT n : INT; END_VAR\nn := Step() * 2 + Core.Step();\nEND_FUNCTION_BLOCK`),
+      lib('Other', 'MAIN', `PROGRAM MAIN\nEND_PROGRAM`),
+    ]
+    const plc = compile(prog('t : FB_Twice; first, second : INT;', 't(); first := Step(); second := Other.Step();'), [...CORE, ...other])
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect([v(plc, 'MAIN.t.n'), v(plc, 'MAIN.first'), v(plc, 'MAIN.second')]).toEqual([12, 2, 5])
+  })
+
+  it('says so when a library has no such thing, and accepts the library name of the project itself', () => {
+    expect(errors(compile(prog('x : INT;', 'x := Core.Nothing();'), CORE))[0]).toBe('The library Core has nothing called "Nothing"')
+    expect(errors(compile(prog('x : Core.FB_Nothing;', ''), CORE))[0]).toBe('Unknown type "FB_Nothing".')
+    const plc = compile(`FUNCTION Twice : INT\nVAR_INPUT n : INT; END_VAR\nTwice := n * 2;\nEND_FUNCTION\n` + prog('x : INT;', 'x := MyLib.Twice(4);'), [], { namespace: 'MyLib' })
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect(v(plc, 'MAIN.x')).toBe(8)
+  })
+
+  it('keeps the values of a library through an online change', () => {
+    const a = compile(prog('c : FB_Counter; tick : BOOL;', 'tick := NOT tick; c(bUp := tick);'), CORE)
+    for (let i = 0; i < 6; i++) a.scan()
+    const b = compile(prog('c : FB_Counter; tick : BOOL; extra : INT;', 'tick := NOT tick; c(bUp := tick); extra := c.n;'), CORE)
+    b.adopt(a)
+    b.scan(); b.scan()
+    expect([v(b, 'MAIN.c.n'), v(b, 'MAIN.extra')]).toEqual([8, 8])
+  })
+})
+
+describe('ANY, type classes and pointers as numbers', () => {
+  it('reads a constant of a function block through the name of the block', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Base\nVAR CONSTANT\n  MAX_LEN : INT := 12;\n  HALF : INT := MAX_LEN / 2;\nEND_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Env EXTENDS FB_Base\nVAR CONSTANT\n  NAME : STRING := 'env';\nEND_VAR\nEND_FUNCTION_BLOCK\n`
+      + prog('text : STRING(FB_Base.MAX_LEN); a : ARRAY[0..FB_Env.HALF] OF INT; n, room : INT; s : STRING;', "n := FB_Env.MAX_LEN + FB_Base.HALF; room := SIZEOF(text) + SIZEOF(a); s := FB_Env.NAME;"))
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.room'), v(plc, 'MAIN.s')]).toEqual([18, 13 + 14, 'env'])
+    expect(errors(run(`FUNCTION_BLOCK FB_Base\nVAR n : INT; END_VAR\nEND_FUNCTION_BLOCK\n` + prog('x : INT;', 'x := FB_Base.n;')))[0]).toMatch(/FB_Base is a type/)
+  })
+
+  it('gives an input of type ANY the place, the type class and the size of what it is called with', () => {
+    const plc = good(`FUNCTION Describe : STRING
+VAR_INPUT Data : ANY; END_VAR
+VAR r : REAL; l : LREAL; d : DINT; s : STRING; END_VAR
+IF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_REAL THEN
+  MEMCPY(ADR(r), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('real ', REAL_TO_STRING(r));
+ELSIF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_LREAL THEN
+  MEMCPY(ADR(l), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('lreal ', LREAL_TO_STRING(l));
+ELSIF Data.TypeClass = IBaseLibrary.TypeClass.TYPE_DINT THEN
+  MEMCPY(ADR(d), Data.pValue, 4); Describe := CONCAT('dint ', DINT_TO_STRING(d));
+ELSIF Data.TypeClass = __SYSTEM.TYPE_CLASS.TYPE_STRING THEN
+  MEMCPY(ADR(s), Data.pValue, DINT_TO_UDINT(Data.diSize)); Describe := CONCAT('string ', s);
+ELSE
+  Describe := CONCAT('class ', DWORD_TO_STRING(Data.TypeClass));
+END_IF
+END_FUNCTION
+FUNCTION_BLOCK FB_Keep
+VAR_INPUT Data : ANY; END_VAR
+VAR kept : ANY; END_VAR
+METHOD Take
+VAR_INPUT Data : ANY; END_VAR
+kept := Data;
+END_METHOD
+METHOD Size : DINT
+Size := kept.diSize;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST_P : STRUCT a : INT; b : LREAL; END_STRUCT END_TYPE
+` + prog(`r : REAL := 1.5; l : LREAL := 2.25; d : DINT := -7; s : STRING(20) := 'pump'; t : TIME; e : (red, green); p : ST_P; arr : ARRAY[0..3] OF WORD; k : FB_Keep;
+      a, b, c, x, f, g, h, i, j : STRING; size : DINT; n : INT;`, `
+      a := Describe(r); b := Describe(l); c := Describe(d); x := Describe(s);
+      f := Describe(t); g := Describe(e); h := Describe(p); i := Describe(arr); j := Describe(12);
+      k.Take(p); size := k.Size();
+      n := ANY_TO_INT(l) + ANY_TO_INT(s = 'pump');`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.x')]).toEqual(['real 1.5', 'lreal 2.25', 'dint -7', 'string pump'])
+    expect([v(plc, 'MAIN.f'), v(plc, 'MAIN.g'), v(plc, 'MAIN.h'), v(plc, 'MAIN.i'), v(plc, 'MAIN.j')]).toEqual(['class 18', 'class 25', 'class 28', 'class 26', 'dint 12'])
+    expect([v(plc, 'MAIN.size'), v(plc, 'MAIN.n')]).toEqual([16, 3])
+  })
+
+  it('keeps a pointer in a whole number: the same place gives the same number, another place another', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Thing\nVAR id : ULINT; END_VAR\nMETHOD Identity : ULINT\nid := ADR(THIS^);\nIdentity := id;\nEND_METHOD\nEND_FUNCTION_BLOCK\nINTERFACE I_Any EXTENDS __SYSTEM.IQueryInterface\nEND_INTERFACE\n`
+      + prog(`a, b : FB_Thing; ia1, ia2, ib, viaPointer : ULINT; p : POINTER TO FB_Thing; arr : ARRAY[0..3] OF DINT; e0, e1, e2 : ULINT; x, y : INT; px, py, none : ULINT; nil : POINTER TO INT; ok : BOOL;`, `
+      ia1 := a.Identity(); ia2 := a.Identity(); ib := b.Identity();
+      p := ADR(a); viaPointer := p;
+      e0 := ADR(arr[0]); e1 := ADR(arr[1]); e2 := ADR(arr);
+      px := ADR(x); py := ADR(y); none := nil;
+      ok := ia1 = ia2 AND ia1 <> ib AND viaPointer = ia1 AND e1 - e0 = 4 AND px <> py AND px <> 0 AND none = 0;`))
+    expect(v(plc, 'MAIN.ok')).toBe(true)
+    expect(errors(run(prog('p : POINTER TO INT; n : ULINT;', 'p := n;')))[0]).toMatch(/Cannot convert ULINT to POINTER TO INT/)
+  })
+})
+
+describe('parts of a library that the project does not use', () => {
+  const lib = (name: string, text: string) => ({ name: name + '.st', text, library: 'Core' })
+  const CORE = [
+    lib('FB_Good', `FUNCTION_BLOCK FB_Good\nVAR_OUTPUT n : INT; END_VAR\nn := n + Helper();\nEND_FUNCTION_BLOCK`),
+    lib('Helper', `FUNCTION Helper : INT\nHelper := Settings.nStep;\nEND_FUNCTION`),
+    lib('Settings', `VAR_GLOBAL\n  nStep : INT := 3;\nEND_VAR`),
+    lib('FB_Broken', `FUNCTION_BLOCK FB_Broken\nVAR x : T_Missing; END_VAR\nx := NoSuchThing(1);\nEND_FUNCTION_BLOCK`),
+    lib('Broken', `VAR_GLOBAL\n  fbBroken : FB_Broken;\n  nBad : INT := NotThere;\nEND_VAR`),
+    lib('UsesBroken', `FUNCTION UsesBroken : INT\nVAR b : FB_Broken; END_VAR\nb();\nUsesBroken := 1;\nEND_FUNCTION`),
+  ]
+  const compile = (body: string, decl = 'g : FB_Good; r : INT;') => new Plc([{ name: 'MAIN.st', text: prog(decl, body) }, ...CORE])
+
+  it('do not stop the project, and are kept apart', () => {
+    const plc = compile('g(); r := g.n;')
+    expect(errors(plc)).toEqual([])
+    expect(plc.unused.filter(d => d.severity === 'error').map(d => d.msg)).toEqual([
+      'Unknown type "T_Missing".', 'Unknown name "NoSuchThing".', 'Unknown name "NotThere".',
+    ])
+    plc.scan(); plc.scan()
+    expect(plc.fault).toBeNull()
+    expect(v(plc, 'MAIN.r')).toBe(6)
+    // the list that could not be built is not shown
+    expect(plc.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.Settings'])
+  })
+
+  it('are not set up at all, unless they are marked linkalways', () => {
+    const noisy = (attr: string) => [
+      lib('FB_Shout', `FUNCTION_BLOCK FB_Shout\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR\nADSLOGSTR(ADSLOG_MSGTYPE_HINT, 'library part set up', '');\nEND_METHOD\nEND_FUNCTION_BLOCK`),
+      lib('Spare', `${attr}VAR_GLOBAL\n  fbShout : FB_Shout;\nEND_VAR`),
+      lib('MAIN', `PROGRAM MAIN\nVAR s : FB_Shout; END_VAR\nEND_PROGRAM`),
+    ]
+    const quiet = new Plc([{ name: 'MAIN.st', text: prog('n : INT;', 'n := n + 1;') }, ...noisy('')])
+    quiet.scan()
+    expect(quiet.log.map(l => l.msg)).toEqual([])
+    expect(quiet.symbols().map(s => s.name)).toEqual(['MAIN'])
+    const linked = new Plc([{ name: 'MAIN.st', text: prog('n : INT;', 'n := n + 1;') }, ...noisy("{attribute 'linkalways'}\n")])
+    linked.scan()
+    expect(linked.log.map(l => l.msg)).toEqual(['library part set up'])
+    expect(linked.symbols().map(s => s.name)).toEqual(['MAIN', 'Core.Spare'])
+  })
+
+  it('calls the base function block with inputs', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Base\nVAR_INPUT bRun : BOOL; nStep : INT := 1; END_VAR\nVAR_OUTPUT n : INT; END_VAR\nIF bRun THEN n := n + nStep; END_IF\nEND_FUNCTION_BLOCK\n`
+      + `FUNCTION_BLOCK FB_Child EXTENDS FB_Base\nVAR_INPUT bGo : BOOL; END_VAR\nVAR seen : INT; END_VAR\nSUPER^(bRun := bGo, nStep := 5, n => seen);\nEND_FUNCTION_BLOCK\n`
+      + prog('c : FB_Child;', 'c(bGo := TRUE);'), 3)
+    expect([v(plc, 'MAIN.c.n'), v(plc, 'MAIN.c.seen'), v(plc, 'MAIN.c.bRun')]).toEqual([15, 15, true])
+  })
+
+  it('count as soon as the project uses that part, directly or through another part', () => {
+    expect(errors(compile('', 'b : FB_Broken;')).length).toBe(2)
+    expect(errors(compile('r := UsesBroken();')).length).toBe(2)
+    expect(errors(compile('r := Core.Broken.nBad;'))).toEqual(['Unknown type "T_Missing".', 'Unknown name "NoSuchThing".', 'Unknown name "NotThere".'])
+  })
+})
+
+describe('start-up', () => {
+  it('runs FB_init once for a function block in a global variable list', () => {
+    const fb = `FUNCTION_BLOCK FB_Shout\nVAR n : INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR\nGVL.nMade := GVL.nMade + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\nTYPE ST_Pair : STRUCT a, b : FB_Shout; END_STRUCT END_TYPE\n`
+    const plc = new Plc([{ name: 'MAIN.st', text: fb + prog('n : INT;', 'n := GVL.nMade;') }, { name: 'GVL.st', text: 'VAR_GLOBAL\n  nMade : INT;\n  one : FB_Shout;\n  three : ARRAY[1..3] OF FB_Shout;\n  pair : ST_Pair;\n  p : POINTER TO FB_Shout := ADR(one);\nEND_VAR' }])
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(6)
+    plc.reset(); plc.scan()
+    expect(v(plc, 'MAIN.n')).toBe(6)
+  })
+})
+
+describe('references through properties, interfaces and derived structures', () => {
+  const DRIVE = `
+INTERFACE I_Drive
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK FB_Drive IMPLEMENTS I_Drive
+VAR_INPUT nSpeed : INT; END_VAR
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+GET
+DriveRef REF= THIS^;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Task
+VAR_INPUT Parent : I_Drive; END_VAR
+VAR nSeen : INT; bValid : BOOL; END_VAR
+PROPERTY DriveRef : REFERENCE TO FB_Drive
+GET
+IF Parent <> 0 THEN DriveRef REF= Parent.DriveRef; END_IF
+END_GET
+END_PROPERTY
+METHOD Run
+bValid := __ISVALIDREF(DriveRef);
+IF bValid THEN DriveRef.nSpeed := DriveRef.nSpeed + 10; nSeen := DriveRef.nSpeed; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+`
+  it('reads and writes through a reference property, also one an interface declares', () => {
+    const plc = good(DRIVE + prog('d : FB_Drive; t, loose : FB_Task; a, b : BOOL; viaItf : INT; i : I_Drive;', `
+      t.Parent := d; t.Run(); t.Run(); a := t.bValid;
+      loose.Run(); b := loose.bValid;
+      i := d; i.DriveRef.nSpeed := i.DriveRef.nSpeed + 1; viaItf := i.DriveRef.nSpeed;`), 1)
+    expect([v(plc, 'MAIN.d.nSpeed'), v(plc, 'MAIN.t.nSeen'), v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.viaItf')]).toEqual([21, 20, true, false, 21])
+  })
+
+  it('binds a reference property from outside with REF= when it has a SET part', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Inspector\nVAR_OUTPUT n : INT; END_VAR\nVAR _data : REFERENCE TO INT; END_VAR\nPROPERTY Data : REFERENCE TO INT\nGET\nData REF= _data;\nEND_GET\nSET\n_data REF= Data;\nEND_SET\nEND_PROPERTY\nIF __ISVALIDREF(_data) THEN _data := _data + 1; n := _data; END_IF\nEND_FUNCTION_BLOCK\n`
+      + prog('insp : FB_Inspector; count : INT := 40; ok : BOOL;', 'insp.Data REF= count; insp(); insp(); ok := __ISVALIDREF(insp.Data);'), 1)
+    expect([v(plc, 'MAIN.count'), v(plc, 'MAIN.insp.n'), v(plc, 'MAIN.ok')]).toEqual([42, 42, true])
+  })
+
+  it('gives a pointer to the function block behind an interface', () => {
+    const plc = good(DRIVE + `FUNCTION_BLOCK FB_Other IMPLEMENTS I_Drive\nVAR d : FB_Drive; END_VAR\nPROPERTY DriveRef : REFERENCE TO FB_Drive\nGET\nDriveRef REF= d;\nEND_GET\nEND_PROPERTY\nEND_FUNCTION_BLOCK\n`
+      + prog('d : FB_Drive; o : FB_Other; i, nothing : I_Drive; p, q : POINTER TO FB_Drive; a, b, c, same : BOOL; n : INT;', `
+      i := d; a := __QUERYPOINTER(i, p);
+      IF a THEN p^.nSpeed := 7; n := d.nSpeed; same := p = ADR(d); END_IF
+      i := o; b := __QUERYPOINTER(i, q);
+      c := __QUERYPOINTER(nothing, q);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.n'), v(plc, 'MAIN.same'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c')]).toEqual([true, 7, true, false, false])
+  })
+
+  it('binds a reference to a structure that extends the one it is declared for', () => {
+    const src = `TYPE ST_Base : STRUCT nId : INT; END_STRUCT END_TYPE\nTYPE ST_Wide EXTENDS ST_Base : STRUCT fValue : REAL; END_STRUCT END_TYPE\nTYPE ST_Else : STRUCT nId : INT; END_STRUCT END_TYPE\n`
+      + `FUNCTION_BLOCK FB_Mark\nVAR_IN_OUT io : ST_Base; END_VAR\nio.nId := io.nId + 1;\nEND_FUNCTION_BLOCK\n`
+    const plc = good(src + prog('w : ST_Wide; r : REFERENCE TO ST_Base; m : FB_Mark;', 'r REF= w; r.nId := 5; m(io := w);'))
+    expect([v(plc, 'MAIN.w.nId'), v(plc, 'MAIN.w.fValue')]).toEqual([6, 0])
+    expect(errors(run(src + prog('e : ST_Else; m : FB_Mark;', 'm(io := e);')))[0]).toMatch(/"io" needs a variable of type ST_Base, but this is ST_Else/)
+  })
+
+  it('sets up every element of an array of function blocks with the same FB_init values', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Slot\nVAR nSize : INT; pOwner : POINTER TO INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; size : INT; owner : POINTER TO INT; END_VAR\nnSize := size; pOwner := owner;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+      + prog('own : INT := 3; slots : ARRAY[0..2] OF FB_Slot(4, ADR(own)); total : INT; same : BOOL;', 'total := slots[0].nSize + slots[1].nSize + slots[2].nSize; same := slots[2].pOwner = ADR(own);'))
+    expect([v(plc, 'MAIN.total'), v(plc, 'MAIN.same')]).toEqual([12, true])
+  })
+
+  it('tells what is known about a variable with __VARINFO', () => {
+    const plc = good('TYPE ST_Cfg : STRUCT a : INT; b : LREAL; END_STRUCT END_TYPE\n' + prog(`info : __SYSTEM.VAR_INFO; cfg : ST_Cfg; list : ARRAY[1..5] OF WORD; flag : BOOL; ref : REFERENCE TO ST_Cfg;
+      s1, s2, s3, s4, tn : STRING; c1, c2, bc : DWORD; n, bits, bitNo : DINT; area : __SYSTEM.MEMORY_AREA; addr, addr2, none : DWORD;`, `
+      info := __VARINFO(cfg); s1 := info.Symbol; tn := info.TypeName; c1 := info.TypeClass; bits := info.BitSize; area := info.MemoryArea; addr := info.ByteAddress;
+      info := __VARINFO(cfg); addr2 := info.ByteAddress;
+      info := __VARINFO(list); s2 := info.Symbol; c2 := info.TypeClass; n := UDINT_TO_DINT(info.NumElements); bc := info.BaseTypeClass;
+      info := __VARINFO(cfg.b); s3 := info.Symbol;
+      info := __VARINFO(flag); bitNo := info.BitNo;
+      info := __VARINFO(ref); s4 := info.Symbol; none := info.ByteAddress;`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.tn'), v(plc, 'MAIN.c1'), v(plc, 'MAIN.bits'), v(plc, 'MAIN.area')]).toEqual(['cfg', 'ST_Cfg', 28, 128, 1])
+    expect([v(plc, 'MAIN.s2'), v(plc, 'MAIN.c2'), v(plc, 'MAIN.n'), v(plc, 'MAIN.bc'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.bitNo'), v(plc, 'MAIN.s4')]).toEqual(['list', 26, 5, 3, 'b', 0, 'ref'])
+    expect(v(plc, 'MAIN.addr')).toBe(v(plc, 'MAIN.addr2'))
+    expect(v(plc, 'MAIN.addr')).not.toBe(0)
+    expect(v(plc, 'MAIN.none')).toBe(0)       // a reference that is not bound has no place
+  })
+})
+
+describe('FB_init of a function block that extends another', () => {
+  it('runs the FB_init of the base first, with the same values', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Object
+VAR_OUTPUT nParent : INT; sTrace : STRING; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ParentId : INT; END_VAR
+nParent := ParentId; sTrace := CONCAT(sTrace, 'object ');
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Component EXTENDS FB_Object
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; Parent : INT; nExtra : INT; END_VAR
+sTrace := CONCAT(sTrace, CONCAT('component', INT_TO_STRING(nExtra)));
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Valve EXTENDS FB_Component
+END_FUNCTION_BLOCK
+` + prog('a : FB_Component(7, 2); b : FB_Valve(9, 3); c : FB_Object(4); list : ARRAY[1..2] OF FB_Component(5, 1); n : INT;', 'n := list[2].nParent;'))
+    expect([v(plc, 'MAIN.a.nParent'), v(plc, 'MAIN.a.sTrace')]).toEqual([7, 'object component2'])
+    expect([v(plc, 'MAIN.b.nParent'), v(plc, 'MAIN.b.sTrace')]).toEqual([9, 'object component3'])
+    expect([v(plc, 'MAIN.c.nParent'), v(plc, 'MAIN.c.sTrace'), v(plc, 'MAIN.n')]).toEqual([4, 'object ', 5])
+  })
+})
+
+describe('a pointer through the bytes of one variable', () => {
+  it('reads a string byte by byte, as a checksum does', () => {
+    const plc = good(`FUNCTION ByteSum : UINT\nVAR_INPUT In : STRING(40); END_VAR\nVAR p, q : POINTER TO BYTE; i : INT; END_VAR\np := ADR(In);\nFOR i := 0 TO LEN(In) - 1 DO\n  q := p + INT_TO_UINT(i);\n  ByteSum := ByteSum + q^;\nEND_FOR\nEND_FUNCTION\n`
+      + prog(`s : STRING(10) := 'pump'; p : POINTER TO BYTE; first, third, viaIndex : BYTE; sum : UINT; d : DWORD := 16#11223344; pd : POINTER TO BYTE; lo, hi : BYTE;
+      pw : POINTER TO WORD; w : WORD; back, same, moved : BOOL;`, `
+      sum := ByteSum('AB');
+      p := ADR(s); first := p^; third := (p + 2)^; viaIndex := p[3];
+      (p + 1)^ := 16#55;                 // 'U'
+      p[4] := 16#73;                     // an s at the end, where the zero was: the next byte is still zero
+      pd := ADR(d); lo := pd^; hi := pd[3];
+      pd[1] := 16#AA;
+      pw := ADR(d); pw := pw + 2; w := pw^;
+      back := (p + 3) - 3 = p; same := p + 2 = ADR(s) + 2; moved := p + 2 <> p;`))
+    expect([v(plc, 'MAIN.sum'), v(plc, 'MAIN.first'), v(plc, 'MAIN.third'), v(plc, 'MAIN.viaIndex')]).toEqual([65 + 66, 0x70, 0x6d, 0x70])
+    expect([v(plc, 'MAIN.s'), v(plc, 'MAIN.lo'), v(plc, 'MAIN.hi'), v(plc, 'MAIN.d'), v(plc, 'MAIN.w')]).toEqual(['pUmps', 0x44, 0x11, 0x1122aa44, 0x1122])
+    expect([v(plc, 'MAIN.back'), v(plc, 'MAIN.same'), v(plc, 'MAIN.moved')]).toEqual([true, true, true])
+  })
+
+  it('reaches into a structure and stops at its end', () => {
+    const src = 'TYPE ST_Rec : STRUCT a : BYTE; b : BYTE; n : UINT; END_STRUCT END_TYPE\n'
+    const plc = good(src + prog('r : ST_Rec; p : POINTER TO BYTE; pn : POINTER TO UINT; n : UINT;', 'r.b := 9; r.n := 16#1234; p := ADR(r); p[0] := 7; n := p[1] + p[2]; pn := ADR(r) + 2; pn^ := pn^ + 1;'))
+    expect([v(plc, 'MAIN.r.a'), v(plc, 'MAIN.n'), v(plc, 'MAIN.r.n')]).toEqual([7, 9 + 0x34, 0x1235])
+    const over = run(src + prog('r : ST_Rec; p : POINTER TO BYTE; x : BYTE;', 'p := ADR(r); x := p[4];'))
+    over.scan()
+    expect(over.fault?.msg).toMatch(/4 bytes into a variable of 4 bytes/)
+    const far = run(src + prog('r : ST_Rec; p : POINTER TO BYTE;', 'p := ADR(r) + 9;'))
+    far.scan()
+    expect(far.fault?.msg).toMatch(/moved 9 bytes from the start of a variable that has 4 bytes/)
+  })
+})
+
+describe('library versions', () => {
+  it('compares the version constant TwinCAT generates for a library', () => {
+    const plc = good(`{attribute 'linkalways'}\nVAR_GLOBAL CONSTANT\n  stLibVersion_Mine : ST_LibVersion := (iMajor := 3, iMinor := 3, iBuild := 8, iRevision := 0, nFlags := 0, sVersion := '3.3.8.0');\nEND_VAR\n`
+      + prog('a, b, c : DINT; s : STRING;', 'a := F_CmpLibVersion(stLibVersion_Mine, 3, 3, 8, 0); b := F_CmpLibVersion(stLibVersion_Mine, 3, 4, 0, 0); c := F_CmpLibVersion(stLibVersion_Mine, 3, 3, 7, 9); s := stLibVersion_Mine.sVersion;'))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.s')]).toEqual([0, -1, 1, '3.3.8.0'])
+  })
+})
+
+describe('a program while it is being set up', () => {
+  it('can be asked for a property by a block inside it', () => {
+    const plc = good(`FUNCTION_BLOCK FB_Part\nVAR nCtx : INT; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ctx : INT; END_VAR\nnCtx := ctx;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+      + `FUNCTION_BLOCK FB_Logic\nVAR part : FB_Part(MAIN.Context); END_VAR\nEND_FUNCTION_BLOCK\n`
+      + `PROGRAM MAIN\nVAR nBase : INT := 40; logic : FB_Logic; n : INT; END_VAR\nn := logic.part.nCtx;\nPROPERTY Context : INT\nGET\nContext := nBase + 2;\nEND_GET\nEND_PROPERTY\nEND_PROGRAM`)
+    expect(v(plc, 'MAIN.n')).toBe(42)
+  })
+})
+
+describe('FB_init with a reference', () => {
+  it('hands the variable itself to an FB_init input that is a REFERENCE TO', () => {
+    const src = `TYPE ST_Parts : STRUCT nCount : INT; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Seq\nVAR parts : REFERENCE TO ST_Parts; END_VAR\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; refParts : REFERENCE TO ST_Parts; END_VAR\nparts REF= refParts;\nEND_METHOD\nMETHOD Run\nparts.nCount := parts.nCount + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n`
+    const plc = good(src + prog('p : ST_Parts; seq : FB_Seq(p);', 'seq.Run();'), 3)
+    expect(v(plc, 'MAIN.p.nCount')).toBe(3)
+    expect(errors(run(src + prog('seq : FB_Seq(5);', '')))[0]).toMatch(/"refParts" of FB_init is a reference. It needs a variable/)
+  })
+})
+
+describe('ARRAY[*]: an array of any size as VAR_IN_OUT', () => {
+  const LIB = `FUNCTION Total : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+VAR i : DINT; END_VAR
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO Total := Total + a[i]; END_FOR
+END_FUNCTION
+FUNCTION Fill : UDINT
+VAR_IN_OUT a : ARRAY[*] OF BYTE; END_VAR
+VAR_INPUT x : BYTE; END_VAR
+VAR i : DINT; END_VAR
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO a[i] := x; END_FOR
+Fill := SIZEOF(a);
+END_FUNCTION
+FUNCTION Corner : INT
+VAR_IN_OUT m : ARRAY[*, *] OF INT; END_VAR
+Corner := m[UPPER_BOUND(m, 1), UPPER_BOUND(m, 2)] + m[LOWER_BOUND(m, 1), LOWER_BOUND(m, 2)];
+END_FUNCTION
+FUNCTION Outer : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+Outer := Total(a) * 2.0;
+END_FUNCTION
+FUNCTION Past : LREAL
+VAR_IN_OUT a : ARRAY[*] OF LREAL; END_VAR
+Past := a[UPPER_BOUND(a, 1) + 1];
+END_FUNCTION
+`
+  it('reads and writes the array that is handed in, whatever its bounds', () => {
+    const plc = good(LIB + prog(`small : ARRAY[1..3] OF LREAL := [1.5, 2.5, 3.0]; big : ARRAY[-2..2] OF LREAL := [1, 2, 3, 4, 5]; bytes : ARRAY[10..15] OF BYTE; grid : ARRAY[0..1, 5..7] OF INT := [1, 2, 3, 4, 5, 6];
+      s1, s2, s3 : LREAL; n : UDINT; nCorner : INT; p : PVOID; q : PVOID; isNull : BOOL;`, `
+      s1 := Total(small); s2 := Total(big); s3 := Outer(small);
+      n := Fill(bytes, 7);
+      nCorner := Corner(grid);
+      p := SEL(TRUE, 0, ADR(bytes)); q := SEL(FALSE, 0, ADR(bytes)); isNull := q = 0;`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.n'), v(plc, 'MAIN.nCorner')]).toEqual([7, 15, 14, 6, 7])
+    expect(v(plc, 'MAIN.bytes')).toEqual([7, 7, 7, 7, 7, 7])
+    expect(v(plc, 'MAIN.isNull')).toBe(true)
+  })
+
+  it('stops at the bounds of that array, and refuses what cannot work', () => {
+    const past = run(LIB + prog('a : ARRAY[1..3] OF LREAL; x : LREAL;', 'x := Past(a);'))
+    expect(past.fault?.msg).toBe('Index 4 is outside a: the array that was handed in goes from 1 to 3')
+    expect(errors(run(LIB + prog('a : ARRAY[1..3] OF INT; x : LREAL;', 'x := Total(a);')))[0]).toMatch(/"a" needs a variable of type/)
+    expect(errors(run(LIB + prog('g : ARRAY[0..1, 0..1] OF LREAL; x : LREAL;', 'x := Total(g);')))[0]).toMatch(/"a" needs a variable of type/)
+    expect(errors(run(prog('a : ARRAY[*] OF INT;', '')))[0]).toBe('a is an ARRAY[*], which has no size of its own. Only a VAR_IN_OUT can be one: the array that is handed in decides the size')
+  })
+})
+
+describe('structures with function blocks inside', () => {
+  const PARTS = `FUNCTION_BLOCK FB_Part
+VAR nId : INT; rOwner : REFERENCE TO ST_Base; ipNothing : I_Any; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ip : I_Any; owner : REFERENCE TO ST_Base; id : INT; END_VAR
+nId := id; rOwner REF= owner; ipNothing := ip;
+END_METHOD
+METHOD OwnerTag : INT
+IF __ISVALIDREF(rOwner) THEN OwnerTag := rOwner.nTag; ELSE OwnerTag := -1; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+INTERFACE I_Any
+END_INTERFACE
+PROGRAM NO
+VAR Obj : I_Any; nSeen : INT; END_VAR
+END_PROGRAM
+TYPE ST_Base : STRUCT
+  nTag : INT := 7;
+  fbSelf : FB_Part(NO.Obj, THIS^, 1);
+END_STRUCT END_TYPE
+TYPE ST_Wide EXTENDS ST_Base : STRUCT
+  fbMore : FB_Part(NO.Obj, THIS^, nTag + 1);
+  nTwice : INT := nTag * 2;
+  aParts : ARRAY[1..2] OF FB_Part(NO.Obj, THIS^, 9);
+END_STRUCT END_TYPE
+`
+  it('gives members their FB_init values, with the structure itself and its earlier members at hand', () => {
+    const plc = good(PARTS + prog('w : ST_Wide; a, b, c, d, e, f : INT; list : ARRAY[0..1] OF ST_Wide;', `
+      a := w.fbSelf.nId; b := w.fbMore.nId; c := w.nTwice; d := w.aParts[2].nId;
+      w.nTag := 30; e := w.fbSelf.OwnerTag() + w.fbMore.OwnerTag();
+      list[1].nTag := 5; f := list[1].fbMore.OwnerTag() + list[0].fbMore.OwnerTag();`) + '\nVAR_GLOBAL\n  gWide : ST_Wide;\nEND_VAR')
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.e'), v(plc, 'MAIN.f')]).toEqual([1, 8, 14, 9, 60, 12])
+    expect(errors(run('TYPE ST_X : STRUCT p : FB_Need; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Need\nMETHOD FB_init : BOOL\nVAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; n : INT; END_VAR\nEND_METHOD\nEND_FUNCTION_BLOCK\n' + prog('x : ST_X;', '')))[0]).toMatch(/FB_Need needs start values for FB_init/)
+  })
+
+  it('binds, asks about and passes on a REFERENCE TO member', () => {
+    const plc = good(`TYPE ST_Sel : STRUCT sName : STRING(10); rValue : REFERENCE TO LREAL; END_STRUCT END_TYPE\n` + prog(`sel : ARRAY[0..1] OF ST_Sel; fA : LREAL := 1.5; fB : LREAL := 2.5; r2 : REFERENCE TO LREAL; none : REFERENCE TO LREAL;
+      ok0, ok1, after : BOOL; sum : LREAL; copy : ST_Sel;`, `
+      ok0 := __ISVALIDREF(sel[0].rValue);
+      sel[0].rValue REF= fA; sel[1].rValue REF= fB;
+      ok1 := __ISVALIDREF(sel[0].rValue);
+      sel[0].rValue := sel[0].rValue + 10.0;
+      sum := sel[0].rValue + sel[1].rValue;
+      r2 REF= sel[1].rValue; r2 := 7.0;
+      copy := sel[0];
+      sel[1].rValue REF= none; after := __ISVALIDREF(sel[1].rValue);`))
+    expect([v(plc, 'MAIN.ok0'), v(plc, 'MAIN.ok1'), v(plc, 'MAIN.fA'), v(plc, 'MAIN.sum'), v(plc, 'MAIN.fB'), v(plc, 'MAIN.after')]).toEqual([false, true, 11.5, 14, 7, false])
+    const unbound = run(`TYPE ST_Sel : STRUCT rValue : REFERENCE TO LREAL; END_STRUCT END_TYPE\n` + prog('s : ST_Sel; x : LREAL;', 'x := s.rValue;'))
+    unbound.scan()
+    expect(unbound.fault?.msg).toMatch(/The reference rValue is not bound/)
+  })
+
+  it('lets a start value read a program that is set up later', () => {
+    const plc = good(`PROGRAM Late\nVAR nBase : INT := 40; fbT : TON; END_VAR\nEND_PROGRAM\nFUNCTION_BLOCK FB_Reads\nVAR n : INT := Late.nBase + 2; END_VAR\nEND_FUNCTION_BLOCK\n` + prog('r : FB_Reads; x : INT;', 'x := r.n;') + '\nVAR_GLOBAL\n  gEarly : INT := Late.nBase;\nEND_VAR')
+    expect([v(plc, 'MAIN.x'), v(plc, 'gEarly')]).toEqual([42, 40])
+  })
+})
+
+describe('a pointer to a structure inside a larger one', () => {
+  it('reaches the structures that lie one after the other, and writes into them', () => {
+    const plc = good(`TYPE ST_In : STRUCT State : UINT; END_STRUCT END_TYPE
+TYPE ST_Wc : STRUCT WcState : BOOL; END_STRUCT END_TYPE
+TYPE ST_Unit : STRUCT WcState : ST_Wc; InfoData : ST_In; END_STRUCT END_TYPE
+TYPE ST_Tasks : STRUCT unreferenced : ST_Unit; PlcTask1 : ST_Unit; END_STRUCT END_TYPE
+TYPE ST_Units : STRUCT _default : ST_Tasks; END_STRUCT END_TYPE
+` + prog('all : ST_Units; p, q : POINTER TO ST_Unit; copy : ST_Unit; i, n, seen, after : UINT; bad : BOOL;', `
+      all._default.unreferenced.InfoData.State := 8; all._default.PlcTask1.WcState.WcState := TRUE; all._default.PlcTask1.InfoData.State := 1;
+      p := ADR(all); n := SIZEOF(all) / SIZEOF(ST_Unit);
+      seen := 0; bad := FALSE;
+      FOR i := 0 TO n - 1 DO
+        q := p + i * SIZEOF(ST_Unit);
+        copy := q^;
+        seen := seen + copy.InfoData.State;
+        bad := bad OR q^.WcState.WcState;
+      END_FOR
+      q^.InfoData.State := 100;
+      after := all._default.PlcTask1.InfoData.State;`))
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.seen'), v(plc, 'MAIN.bad'), v(plc, 'MAIN.after')]).toEqual([2, 9, true, 100])
+  })
+})
+
+describe('inputs of type ANY_INT and its relatives', () => {
+  const FNS = `FUNCTION F_Size : DINT\nVAR_INPUT n : ANY_INT; END_VAR\nF_Size := n.diSize;\nEND_FUNCTION
+FUNCTION F_Class : TYPE_CLASS\nVAR_INPUT x : ANY_NUM; END_VAR\nF_Class := x.TypeClass;\nEND_FUNCTION
+FUNCTION F_Bits : DINT\nVAR_INPUT b : ANY_BIT; END_VAR\nF_Bits := b.diSize * 8;\nEND_FUNCTION
+FUNCTION F_Text : DINT\nVAR_INPUT s : ANY_STRING; END_VAR\nF_Text := s.diSize;\nEND_FUNCTION
+FUNCTION F_Set : BOOL\nVAR_INPUT n : ANY_INT; END_VAR\nVAR p : POINTER TO UINT; END_VAR\np := n.pValue; p^ := 77;\nEND_FUNCTION
+`
+  it('take the variables of their kind and tell what they are', () => {
+    const plc = good(FNS + prog('u : ULINT; i : INT; r : REAL; w : WORD; s : STRING(20); a, b, c, d : DINT; k1, k2 : TYPE_CLASS; target : UINT;', `
+      a := F_Size(u); b := F_Size(i); k1 := F_Class(r); k2 := F_Class(i); c := F_Bits(w); d := F_Text(s);
+      F_Set(target);`))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.k1'), v(plc, 'MAIN.k2'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.target')]).toEqual([8, 2, 14, 7, 16, 21, 77])
+  })
+
+  it('refuse a variable of another kind', () => {
+    expect(errors(run(FNS + prog('r : REAL; a : DINT;', 'a := F_Size(r);')))[0]).toMatch(/An input of type ANY_INT takes a whole number \(SINT to ULINT\), but this is REAL/)
+    expect(errors(run(FNS + prog('i : INT; a : DINT;', 'a := F_Bits(i);')))[0]).toMatch(/An input of type ANY_BIT takes BYTE, WORD, DWORD or LWORD, but this is INT/)
+    expect(errors(run(FNS + prog('i : INT; a : DINT;', 'a := F_Text(i);')))[0]).toMatch(/An input of type ANY_STRING takes STRING or WSTRING/)
+  })
+})
+
+describe('subrange types and references that calls return', () => {
+  it('starts a variable of a subrange type at the lower limit', () => {
+    const plc = good(`VAR_GLOBAL CONSTANT\n  MAX_ITEMS : UINT := 8;\nEND_VAR\nTYPE ST_Pick : STRUCT nSlot : UINT(2..MAX_ITEMS); nPlain : UINT; END_STRUCT END_TYPE\n` + prog('a : UINT(1..MAX_ITEMS); b : INT(-5..5); c : INT(0..9); d : USINT(3..4) := 4; st : ST_Pick; list : ARRAY[1..8] OF INT; x : INT; turns : ARRAY[1..3] OF UINT(1..MAX_ITEMS); grid : ARRAY[0..1, 0..1] OF INT(5..6);', 'list[a] := 7; x := list[1];'))
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.st.nSlot'), v(plc, 'MAIN.st.nPlain'), v(plc, 'MAIN.x')]).toEqual([1, -5, 0, 4, 2, 0, 7])
+    expect([v(plc, 'MAIN.turns'), v(plc, 'MAIN.grid[1,1]')]).toEqual([[1, 1, 1], 5])
+  })
+
+  it('lets a method return no reference, and faults only when it is used', () => {
+    const LIST = `FUNCTION_BLOCK FB_Item
+VAR_INPUT n : INT; sName : STRING; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_List
+VAR Items : ARRAY[1..3] OF FB_Item; END_VAR
+METHOD Find : REFERENCE TO FB_Item
+VAR_INPUT Name : STRING; END_VAR
+VAR i : INT; END_VAR
+FOR i := 1 TO 3 DO
+  IF Items[i].sName = Name THEN Find REF= Items[i]; RETURN; END_IF
+END_FOR
+END_METHOD
+METHOD Pass : REFERENCE TO FB_Item
+VAR_INPUT Name : STRING; END_VAR
+Pass REF= Find(Name);
+END_METHOD
+END_FUNCTION_BLOCK
+`
+    const plc = good(LIST + prog('list : FB_List; r : REFERENCE TO FB_Item; a : INT; found, none, direct : BOOL;', `
+      list.Items[2].sName := 'two'; list.Items[2].n := 22;
+      r REF= list.Pass('two'); found := __ISVALIDREF(r); a := r.n;
+      r REF= list.Pass('nine'); none := NOT __ISVALIDREF(r);
+      direct := __ISVALIDREF(list.Find('two')) AND NOT __ISVALIDREF(list.Find('nine'));`))
+    expect([v(plc, 'MAIN.found'), v(plc, 'MAIN.a'), v(plc, 'MAIN.none'), v(plc, 'MAIN.direct')]).toEqual([true, 22, true, true])
+    const used = run(LIST + prog('list : FB_List; a : INT;', `a := list.Find('nine').n;`))
+    used.scan()
+    expect(used.fault?.msg).toMatch(/Find returned a reference that is not bound to a variable/)
+  })
+
+  it('reads the type classes through IBaseLibrary, and starts a BIT at 1', () => {
+    const plc = good(`TYPE ST_Flags : STRUCT bOn : BIT := 1; bOff : BIT := 0; END_STRUCT END_TYPE\n` + prog('k1, k2 : TYPE_CLASS; f : ST_Flags; a, b : BOOL;', 'k1 := IBaseLibrary.TYPE_INT; k2 := IBaseLibrary.TypeClass.TYPE_LREAL; a := f.bOn; b := f.bOff;'))
+    expect([v(plc, 'MAIN.k1'), v(plc, 'MAIN.k2'), v(plc, 'MAIN.a'), v(plc, 'MAIN.b')]).toEqual([7, 15, true, false])
+  })
+})
+
+describe("{attribute 'instance-path'}", () => {
+  it('gives a function block the path of the instance it is, with the project name in front', () => {
+    const src = `FUNCTION_BLOCK FB_Named
+VAR
+  {attribute 'instance-path'}
+  {attribute 'noinit'}
+  sPath : STRING(60);
+END_VAR
+METHOD Path : STRING(60)
+Path := sPath;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Special EXTENDS FB_Named
+END_FUNCTION_BLOCK
+TYPE ST_Cell : STRUCT fbInside : FB_Named; n : INT; END_STRUCT END_TYPE
+` + prog('fbPump : FB_Named; fbOther : FB_Special; aFb : ARRAY[1..2] OF FB_Named; stCell : ST_Cell; a, b, c, d, sProject : STRING(60);', `
+      a := fbPump.Path(); b := fbOther.Path(); c := aFb[2].Path(); d := stCell.fbInside.Path();
+      sProject := TwinCAT_SystemInfoVarList._AppInfo.ProjectName;`) + '\nVAR_GLOBAL\n  gfbShared : FB_Named;\nEND_VAR'
+    const plc = new Plc([{ name: 'MAIN.st', text: src }], { projectName: 'Line1' })
+    expect(plc.diags.filter(d => d.severity === 'error')).toEqual([])
+    plc.scan()
+    expect([v(plc, 'MAIN.a'), v(plc, 'MAIN.b'), v(plc, 'MAIN.c'), v(plc, 'MAIN.d'), v(plc, 'MAIN.sProject')]).toEqual(['Line1.MAIN.fbPump', 'Line1.MAIN.fbOther', 'Line1.MAIN.aFb[2]', 'Line1.MAIN.stCell.fbInside', 'Line1'])
+    expect(String(v(plc, 'gfbShared.sPath'))).toMatch(/^Line1\.(\w+\.)?gfbShared$/)
+    plc.reset(); plc.scan()
+    expect(v(plc, 'MAIN.a')).toBe('Line1.MAIN.fbPump')
+  })
+})
+
+describe("{attribute 'pack_mode'}", () => {
+  it('lays a structure out without gaps, or with gaps of at most the given size', () => {
+    const plc = good(`{attribute 'pack_mode' := '1'}
+TYPE ST_Packed : STRUCT b : BYTE; d : DINT; w : INT; l : LREAL; END_STRUCT END_TYPE
+{attribute 'pack_mode' := '2'}
+TYPE ST_Two : STRUCT b : BYTE; d : DINT; l : LREAL; END_STRUCT END_TYPE
+TYPE ST_Natural : STRUCT b : BYTE; d : DINT; w : INT; l : LREAL; END_STRUCT END_TYPE
+TYPE ST_Outer : STRUCT b : BYTE; p : ST_Packed; END_STRUCT END_TYPE
+` + prog('p : ST_Packed; raw : ARRAY[0..14] OF BYTE; back : ST_Packed; s1, s2, s3, s4 : UDINT; b1, b5 : BYTE;', `
+      s1 := SIZEOF(ST_Packed); s2 := SIZEOF(ST_Two); s3 := SIZEOF(ST_Natural); s4 := SIZEOF(ST_Outer);
+      p.b := 16#11; p.d := 16#55443322; p.w := 16#7766; p.l := 1.5;
+      MEMCPY(ADR(raw), ADR(p), SIZEOF(p)); b1 := raw[1]; b5 := raw[5];
+      MEMCPY(ADR(back), ADR(raw), SIZEOF(back));`))
+    expect([v(plc, 'MAIN.s1'), v(plc, 'MAIN.s2'), v(plc, 'MAIN.s3'), v(plc, 'MAIN.s4'), v(plc, 'MAIN.b1'), v(plc, 'MAIN.b5')]).toEqual([15, 14, 24, 16, 0x22, 0x66])
+    expect([v(plc, 'MAIN.back.d'), v(plc, 'MAIN.back.w'), v(plc, 'MAIN.back.l')]).toEqual([0x55443322, 0x7766, 1.5])
   })
 })

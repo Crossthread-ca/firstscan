@@ -17,11 +17,23 @@ export interface IntType { k: 'int'; name: string; bits: 8 | 16 | 32 | 64; signe
 export interface RealType { k: 'real'; name: 'REAL' | 'LREAL'; bits: 32 | 64 }
 export interface TimeType { k: 'time'; name: 'TIME' | 'LTIME' | 'DATE' | 'DT' | 'TOD' }
 export interface StringType { k: 'string'; len: number; wide: boolean }
-export interface ArrayType { k: 'array'; dims: { lo: number; hi: number }[]; elem: Type; size: number }
-export interface Field { name: string; raw: string; type: Type; decl: VarDecl; init?: (fr: Frame) => any }
+export interface ArrayType {
+  k: 'array'; dims: { lo: number; hi: number }[]; elem: Type; size: number
+  /** ARRAY[*]: the bounds are those of the array that is handed in. */
+  open?: boolean
+}
+export interface Field {
+  name: string; raw: string; type: Type; decl: VarDecl; init?: (fr: Frame) => any
+  /** The structure that declares it (a structure that EXTENDS another has the members of both). */
+  owner?: StructType
+}
 export interface StructType {
   k: 'struct'; name: string; raw: string; fields: Field[]; byName: Map<string, Field>; union: boolean
   decl: TypeDecl; file: number; done: boolean
+  /** The structure it EXTENDS. */
+  base?: StructType
+  /** {attribute 'pack_mode' := '1'}: no member is aligned to more than this many bytes. */
+  pack?: number
 }
 export interface EnumType {
   k: 'enum'; name: string; raw: string; base: IntType
@@ -45,11 +57,23 @@ export type Setter = (fr: Frame, v: any) => void
 export type StmtFn = (fr: Frame) => number
 
 /** A storage location: what a POINTER, a REFERENCE or a VAR_IN_OUT holds. */
+/** Marks what a pointer into the middle of a variable holds on to: the variable and how many bytes in. */
+export const VIEW = Symbol('view')
+
 export class Ref {
   constructor(public o: any, public k: string | number, public t?: Type) {}
   get v() { return this.o[this.k] }
   set v(x: any) { this.o[this.k] = x }
-  same(b: Ref | null) { return !!b && b.o === this.o && b.k === this.k }
+  /** Do both point at the same place? A structure, array or function block is one place however the pointer to it was made. */
+  same(b: Ref | null): boolean {
+    if (!b) return false
+    if (b.o === this.o && b.k === this.k) return true
+    // a pointer some bytes into a variable (see bytes.ts): the same variable and the same byte
+    const mine = this.o[VIEW] as { base: Ref; offset: number } | undefined, theirs = b.o[VIEW] as { base: Ref; offset: number } | undefined
+    if (mine || theirs) return (mine?.offset ?? 0) === (theirs?.offset ?? 0) && (mine?.base ?? this).same(theirs?.base ?? b)
+    const x = this.o[this.k]
+    return !!x && typeof x === 'object' && !(x instanceof Ref) && x === b.o[b.k]
+  }
 }
 
 export interface VarInfo {
@@ -178,7 +202,10 @@ export const ELEMENTARY: Record<string, Type> = {
   hresult: T.DINT, ulargeinteger: T.ULINT, filetime: T.ULINT,
   // simple names from Tc2_System, Tc2_Utilities and Tc2_EtherCAT
   t_amsnetid: { k: 'string', len: 23, wide: false }, t_amsport: T.UINT, t_ipv4addr: { k: 'string', len: 15, wide: false },
-  t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT,
+  t_filetime64: T.ULINT, t_dctime64: T.ULINT, t_dctime32: T.UDINT, dctime: T.ULINT,
+  // Tc3_JsonXml: a value in a parsed document, and a position in an object or an array
+  sjsonvalue: T.ULINT, sjsoniterator: T.ULINT, sjsonaiterator: T.ULINT,
+  sxmlnode: T.ULINT, sxmlattribute: T.ULINT, sxmliterator: T.ULINT, otcid: T.UDINT,
 }
 
 export const strType = (len: number, wide = false): StringType =>
@@ -407,8 +434,9 @@ export function sizeOf(t: Type): number {
     case 'array': return t.size * sizeOf(t.elem)
     case 'struct': {
       let off = 0, maxAlign = 1
+      const pack = t.pack ?? 8
       for (const f of t.fields) {
-        const sz = sizeOf(f.type), al = alignOf(f.type)
+        const sz = sizeOf(f.type), al = Math.min(pack, alignOf(f.type))
         maxAlign = Math.max(maxAlign, al)
         if (t.union) off = Math.max(off, sz)
         else { off = Math.ceil(off / al) * al + sz }
@@ -428,10 +456,10 @@ export function sizeOf(t: Type): number {
     default: return 0
   }
 }
-function alignOf(t: Type): number {
+export function alignOf(t: Type): number {
   switch (t.k) {
     case 'array': return alignOf(t.elem)
-    case 'struct': return Math.max(1, ...t.fields.map(f => alignOf(f.type)))
+    case 'struct': return Math.min(t.pack ?? 8, Math.max(1, ...t.fields.map(f => alignOf(f.type))))
     case 'string': return t.wide ? 2 : 1
     case 'fb': return 8
     default: return Math.min(8, sizeOf(t) || 1)
@@ -466,5 +494,21 @@ export function copyInto(dst: any, src: any) {
     const x = src[k]
     if (typeof x === 'object' && x !== null && !(x instanceof Ref) && typeof dst[k] === 'object' && dst[k] !== null && !(dst[k] instanceof Ref)) copyInto(dst[k], x)
     else dst[k] = x
+  }
+}
+
+/** What __SYSTEM.TYPE_CLASS calls a type: the number an ANY input carries. */
+export function typeClass(t: Type): number {
+  switch (t.k) {
+    case 'bool': return 0
+    case 'int': return ({ BYTE: 2, WORD: 3, DWORD: 4, LWORD: 5, SINT: 6, INT: 7, DINT: 8, LINT: 9, USINT: 10, UINT: 11, UDINT: 12, ULINT: 13 } as Record<string, number>)[t.name] ?? 8
+    case 'real': return t.bits === 32 ? 14 : 15
+    case 'string': return t.wide ? 17 : 16
+    case 'time': return ({ TIME: 18, DATE: 19, DT: 20, TOD: 21, LTIME: 37 } as Record<string, number>)[t.name]
+    case 'pointer': return 22
+    case 'ref': return 23
+    case 'enum': return 25
+    case 'array': return 26
+    default: return 28        // a structure, a function block, an interface
   }
 }

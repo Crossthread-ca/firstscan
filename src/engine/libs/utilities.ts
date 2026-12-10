@@ -61,6 +61,14 @@ STRUCT
 END_STRUCT
 END_TYPE
 
+// The same address as a structure of bytes, as an I/O device gives it (its "AdsAddr").
+TYPE AMSADDR :
+STRUCT
+    netId : T_AmsNetIdArr;
+    port : WORD;
+END_STRUCT
+END_TYPE
+
 TYPE ST_AmsAddr :
 STRUCT
     netId : T_AmsNetIdArr;
@@ -369,6 +377,308 @@ ELSIF START AND NOT _last THEN
 END_IF
 _last := START;
 END_FUNCTION_BLOCK
+
+// ───────── time zones and setting the clock ─────────
+// The simulated PLC keeps a clock and a fixed distance from UTC (see PlcOptions). It has no
+// daylight saving rules of its own; the two conversion blocks follow the rules they are given.
+
+TYPE ST_TimeZoneInformation :
+STRUCT
+    bias : DINT;                    // minutes: UTC = local time + bias
+    standardName : STRING(31);
+    standardDate : TIMESTRUCT;      // when standard time begins: wMonth, wDayOfWeek, wDay (1..5, 5 = last), wHour; wMonth 0 = no rule
+    standardBias : DINT;
+    daylightName : STRING(31);
+    daylightDate : TIMESTRUCT;      // when daylight saving time begins
+    daylightBias : DINT;
+END_STRUCT
+END_TYPE
+
+FUNCTION __FS_TZ : DINT
+VAR_INPUT
+    ms : LREAL;
+    local : BOOL;
+    tz : ST_TimeZoneInformation;
+END_VAR
+__FS_TZ := __FS_TZPART(ms, local, tz.bias, tz.standardBias, tz.daylightBias,
+    tz.standardDate.wMonth, tz.standardDate.wDayOfWeek, tz.standardDate.wDay, tz.standardDate.wHour, tz.standardDate.wMinute,
+    tz.daylightDate.wMonth, tz.daylightDate.wDayOfWeek, tz.daylightDate.wDay, tz.daylightDate.wHour, tz.daylightDate.wMinute);
+END_FUNCTION
+
+FUNCTION_BLOCK FB_GetTimeZoneInformation
+VAR_INPUT
+    sNetID : T_AmsNetID;
+    bExecute : BOOL;
+    tTimeout : TIME := DEFAULT_ADS_TIMEOUT;
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bError : BOOL;
+    nErrID : UDINT;
+    tzID : E_TimeZoneID;
+    tzInfo : ST_TimeZoneInformation;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+    {attribute 'hide'} _min : DINT;
+END_VAR
+IF bBusy THEN
+    bBusy := FALSE;
+    _min := LREAL_TO_DINT((__FS_CLOCK(1) - __FS_CLOCK(0)) / 60000.0);
+    tzInfo.bias := -_min;
+    tzInfo.standardName := 'Simulated PLC';
+    tzInfo.daylightName := '';
+    tzInfo.standardBias := 0;
+    tzInfo.daylightBias := 0;
+    tzInfo.standardDate.wMonth := 0;
+    tzInfo.daylightDate.wMonth := 0;
+    tzID := eTimeZoneID_Unknown;
+ELSIF bExecute AND NOT _last THEN
+    bBusy := TRUE;
+    bError := FALSE;
+    nErrID := 0;
+END_IF
+_last := bExecute;
+END_FUNCTION_BLOCK
+
+// Sets the simulated PLC's distance from UTC. The changeover rules in tzInfo are not kept.
+FUNCTION_BLOCK FB_SetTimeZoneInformation
+VAR_INPUT
+    sNetID : T_AmsNetID;
+    tzInfo : ST_TimeZoneInformation;
+    bExecute : BOOL;
+    tTimeout : TIME := DEFAULT_ADS_TIMEOUT;
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bError : BOOL;
+    nErrID : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF bBusy THEN
+    bBusy := FALSE;
+    __FS_SETTZ(-tzInfo.bias);
+ELSIF bExecute AND NOT _last THEN
+    bBusy := TRUE;
+    bError := FALSE;
+    nErrID := 0;
+END_IF
+_last := bExecute;
+END_FUNCTION_BLOCK
+
+// Local time into UTC by the rules given. In the hour the clock shows twice, the first pass is
+// daylight saving time; bB is TRUE in the second, which the block sees by the clock going back.
+FUNCTION_BLOCK FB_TzSpecificLocalTimeToSystemTime
+VAR_INPUT
+    in : TIMESTRUCT;
+    tzInfo : ST_TimeZoneInformation;
+END_VAR
+VAR_OUTPUT
+    out : TIMESTRUCT;
+    eTzID : E_TimeZoneID := eTimeZoneID_Unknown;
+    bB : BOOL;
+END_VAR
+VAR
+    {attribute 'hide'} _ms : LREAL;
+    {attribute 'hide'} _before : LREAL;
+    {attribute 'hide'} _part : DINT;
+    {attribute 'hide'} _bias : DINT;
+END_VAR
+_ms := __FS_MS(in);
+_part := __FS_TZ(_ms, TRUE, tzInfo);
+IF _part = 3 THEN
+    IF _before > _ms + 600000.0 THEN bB := TRUE; END_IF
+ELSE
+    bB := FALSE;
+END_IF
+_before := _ms;
+_bias := tzInfo.bias;
+IF _part = 2 OR (_part = 3 AND NOT bB) THEN
+    _bias := _bias + tzInfo.daylightBias;
+    eTzID := eTimeZoneID_Daylight;
+ELSIF _part = 0 THEN
+    eTzID := eTimeZoneID_Unknown;
+ELSE
+    _bias := _bias + tzInfo.standardBias;
+    eTzID := eTimeZoneID_Standard;
+END_IF
+out := __FS_TS(_ms + DINT_TO_LREAL(_bias) * 60000.0);
+END_FUNCTION_BLOCK
+
+// UTC into local time by the rules given. bB is TRUE in the second pass through the hour the clock shows twice.
+FUNCTION_BLOCK FB_SystemTimeToTzSpecificLocalTime
+VAR_INPUT
+    in : TIMESTRUCT;
+    tzInfo : ST_TimeZoneInformation;
+END_VAR
+VAR_OUTPUT
+    out : TIMESTRUCT;
+    eTzID : E_TimeZoneID := eTimeZoneID_Unknown;
+    bB : BOOL;
+END_VAR
+VAR
+    {attribute 'hide'} _ms : LREAL;
+    {attribute 'hide'} _local : LREAL;
+    {attribute 'hide'} _part : DINT;
+    {attribute 'hide'} _bias : DINT;
+END_VAR
+_ms := __FS_MS(in);
+_part := __FS_TZ(_ms, FALSE, tzInfo);
+_bias := tzInfo.bias;
+IF _part = 2 THEN
+    _bias := _bias + tzInfo.daylightBias;
+    eTzID := eTimeZoneID_Daylight;
+ELSIF _part = 0 THEN
+    eTzID := eTimeZoneID_Unknown;
+ELSE
+    _bias := _bias + tzInfo.standardBias;
+    eTzID := eTimeZoneID_Standard;
+END_IF
+_local := _ms - DINT_TO_LREAL(_bias) * 60000.0;
+// standard time again, at an hour daylight saving time has just shown
+bB := _part = 1 AND __FS_TZ(_local, TRUE, tzInfo) = 3;
+out := __FS_TS(_local);
+END_FUNCTION_BLOCK
+
+// Sets the simulated PLC's clock (local time).
+FUNCTION_BLOCK NT_SetLocalTime
+VAR_INPUT
+    NETID : T_AmsNetId;
+    TIMESTR : TIMESTRUCT;
+    START : BOOL;
+    TMOUT : TIME := DEFAULT_ADS_TIMEOUT;
+END_VAR
+VAR_OUTPUT
+    BUSY : BOOL;
+    ERR : BOOL;
+    ERRID : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF BUSY THEN
+    BUSY := FALSE;
+    IF TIMESTR.wMonth < 1 OR TIMESTR.wMonth > 12 OR TIMESTR.wDay < 1 OR TIMESTR.wDay > 31 OR TIMESTR.wYear < 1970 THEN
+        ERR := TRUE;
+        ERRID := 16#705;        // ADS: parameter size or value not right
+    ELSE
+        __FS_SETCLOCK(__FS_MS(TIMESTR));
+    END_IF
+ELSIF START AND NOT _last THEN
+    BUSY := TRUE;
+    ERR := FALSE;
+    ERRID := 0;
+END_IF
+_last := START;
+END_FUNCTION_BLOCK
+
+// The simulated PLC is its own computer: the address is the local one.
+FUNCTION_BLOCK FB_GetLocalAmsNetId
+VAR_INPUT
+    bExecute : BOOL;
+    tTimeOut : TIME := DEFAULT_ADS_TIMEOUT;
+END_VAR
+VAR_OUTPUT
+    bBusy : BOOL;
+    bError : BOOL;
+    nErrId : UDINT;
+    AddrString : T_AmsNetId;
+    AddrBytes : T_AmsNetIdArr;
+END_VAR
+VAR
+    {attribute 'hide'} _last : BOOL;
+END_VAR
+IF bBusy THEN
+    bBusy := FALSE;
+    AddrString := '127.0.0.1.1.1';
+    AddrBytes[0] := 127; AddrBytes[1] := 0; AddrBytes[2] := 0; AddrBytes[3] := 1; AddrBytes[4] := 1; AddrBytes[5] := 1;
+ELSIF bExecute AND NOT _last THEN
+    bBusy := TRUE;
+    bError := FALSE;
+    nErrId := 0;
+END_IF
+_last := bExecute;
+END_FUNCTION_BLOCK
+
+// ───────── distributed clock time: nanoseconds since 1 January 2000 (Tc2_EtherCAT) ─────────
+// A number this large keeps about seven digits less than nanoseconds here: good to a fraction of a microsecond.
+
+FUNCTION SYSTEMTIME_TO_DCTIME64 : T_DCTIME64
+VAR_INPUT
+    in : TIMESTRUCT;
+    micro : WORD;       // 0..999
+    nano : WORD;        // 0..999
+END_VAR
+VAR
+    ms : LREAL;
+END_VAR
+ms := __FS_MS(in) - 946684800000.0;
+IF ms < 0.0 OR in.wMonth < 1 OR in.wMonth > 12 OR in.wDay < 1 OR micro > 999 OR nano > 999 THEN
+    SYSTEMTIME_TO_DCTIME64 := 0;
+ELSE
+    SYSTEMTIME_TO_DCTIME64 := LREAL_TO_ULINT(ms * 1000000.0 + WORD_TO_LREAL(micro) * 1000.0 + WORD_TO_LREAL(nano));
+END_IF
+END_FUNCTION
+
+FUNCTION DCTIME64_TO_SYSTEMTIME : TIMESTRUCT
+VAR_INPUT
+    in : T_DCTIME64;
+END_VAR
+// the 200 makes up for what the large number cannot hold exactly
+DCTIME64_TO_SYSTEMTIME := __FS_TS(ULINT_TO_LREAL(LREAL_TO_ULINT((ULINT_TO_LREAL(in) + 200.0) / 1000000.0 - 0.5)) + 946684800000.0);
+END_FUNCTION
+
+FUNCTION F_GetCurDcTickTime64 : T_DCTIME64
+F_GetCurDcTickTime64 := F_GetActualDcTime64();
+END_FUNCTION
+
+// 'YYYY-MM-DD-hh:mm:ss.nnnnnnnnn'. Of the nine digits the last two or three are not kept (see above).
+FUNCTION DCTIME64_TO_STRING : STRING(29)
+VAR_INPUT
+    in : T_DCTIME64;
+END_VAR
+VAR
+    ms : LREAL;
+    rest : LREAL;
+    text : STRING(29);
+END_VAR
+ms := ULINT_TO_LREAL(LREAL_TO_ULINT(ULINT_TO_LREAL(in) / 1000000.0 - 0.5));
+rest := ULINT_TO_LREAL(in) - ms * 1000000.0;
+IF rest < 0.0 THEN rest := 0.0; END_IF
+text := __FS_TSSTR(ms + 946684800000.0);
+DCTIME64_TO_STRING := CONCAT(text, RIGHT(CONCAT('000000', ULINT_TO_STRING(LREAL_TO_ULINT(rest))), 6));
+END_FUNCTION
+
+FUNCTION STRING_TO_DCTIME64 : T_DCTIME64
+VAR_INPUT
+    in : STRING(29);
+END_VAR
+VAR
+    ms : LREAL;
+    rest : STRING(9);
+END_VAR
+ms := __FS_PARSETS(LEFT(in, 23)) - 946684800000.0;
+IF LEN(in) < 23 OR ms < 0.0 THEN STRING_TO_DCTIME64 := 0; RETURN; END_IF
+rest := LEFT(CONCAT(MID(in, 6, 24), '000000'), 6);
+STRING_TO_DCTIME64 := LREAL_TO_ULINT(ms * 1000000.0 + UDINT_TO_LREAL(STRING_TO_UDINT(rest)));
+END_FUNCTION
+
+// A string as its bytes, and back.
+FUNCTION MAXSTRING_TO_BYTEARR : ARRAY[0..MAX_STRING_LENGTH] OF BYTE
+VAR_INPUT
+    in : T_MaxString;
+END_VAR
+MEMCPY(ADR(MAXSTRING_TO_BYTEARR), ADR(in), SIZEOF(in));
+END_FUNCTION
+
+FUNCTION BYTEARR_TO_MAXSTRING : T_MaxString
+VAR_INPUT
+    in : ARRAY[0..MAX_STRING_LENGTH] OF BYTE;
+END_VAR
+MEMCPY(ADR(BYTEARR_TO_MAXSTRING), ADR(in), SIZEOF(in));
+END_FUNCTION
 
 FUNCTION_BLOCK FB_LocalSystemTime
 VAR_INPUT
@@ -747,6 +1057,102 @@ getValue := '';
 nCount := 0;
 cbSize := 0;
 END_ACTION
+END_FUNCTION_BLOCK
+
+// ───────── a queue of byte blocks ─────────
+// As FB_StringRingBuffer, for any data: A_AddTail takes cbWrite bytes from pWrite, A_GetHead
+// and A_RemoveHead put the oldest entry at pRead (which has room for cbRead bytes).
+
+FUNCTION_BLOCK FB_MemRingBuffer
+VAR_INPUT
+    pWrite : POINTER TO BYTE;
+    cbWrite : UDINT;
+    pRead : POINTER TO BYTE;
+    cbRead : UDINT;
+    pBuffer : POINTER TO BYTE;
+    cbBuffer : UDINT;
+END_VAR
+VAR_OUTPUT
+    bOk : BOOL;
+    nCount : UDINT;
+    cbSize : UDINT;
+    cbReturn : UDINT;       // the length of the entry that was read, or that would have been
+END_VAR
+VAR
+    {attribute 'hide'} _r : LINT;
+END_VAR
+
+ACTION A_AddTail:
+bOk := FALSE;
+IF pBuffer <> 0 AND cbBuffer > 0 THEN
+    bOk := __FS_MRB_PUT(pWrite, cbWrite, cbBuffer);
+END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_GetHead:
+_r := __FS_MRB_HEAD(pRead, cbRead, FALSE);
+bOk := _r >= 0;
+IF _r >= 0 THEN cbReturn := LINT_TO_UDINT(_r); ELSE cbReturn := LINT_TO_UDINT(-_r - 1); END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_RemoveHead:
+_r := __FS_MRB_HEAD(pRead, cbRead, TRUE);
+bOk := _r >= 0;
+IF _r >= 0 THEN cbReturn := LINT_TO_UDINT(_r); ELSE cbReturn := LINT_TO_UDINT(-_r - 1); END_IF
+nCount := __FS_MRB_COUNT();
+cbSize := __FS_MRB_SIZE();
+END_ACTION
+
+ACTION A_Reset:
+bOk := __FS_SRB_RESET();
+nCount := 0;
+cbSize := 0;
+cbReturn := 0;
+END_ACTION
+END_FUNCTION_BLOCK
+
+TYPE E_EnumCmdType : (eEnumCmd_First := 0, eEnumCmd_Next, eEnumCmd_Abort); END_TYPE
+
+// Hands out a buffer in pieces of at most cbSize bytes: the first with eEnumCmd_First,
+// the following ones with eEnumCmd_Next, until bOk is FALSE.
+FUNCTION_BLOCK FB_MemBufferSplit
+VAR_INPUT
+    eCmd : E_EnumCmdType := eEnumCmd_First;
+    pBuffer : POINTER TO BYTE;
+    cbBuffer : UDINT;
+    cbSize : UDINT;
+END_VAR
+VAR_OUTPUT
+    bOk : BOOL;
+    pSegment : POINTER TO BYTE;
+    cbSegment : UDINT;
+    bEOS : BOOL;                // this was the last piece
+END_VAR
+VAR
+    {attribute 'hide'} _off : UDINT;
+END_VAR
+bOk := FALSE;
+IF pBuffer = 0 OR cbBuffer = 0 OR cbSize = 0 OR eCmd = eEnumCmd_Abort THEN
+    RETURN;
+END_IF
+IF eCmd = eEnumCmd_First THEN
+    _off := 0;
+ELSE
+    _off := _off + cbSegment;
+END_IF
+IF _off >= cbBuffer THEN
+    cbSegment := 0;
+    bEOS := TRUE;
+    RETURN;
+END_IF
+cbSegment := MIN(cbSize, cbBuffer - _off);
+pSegment := pBuffer + _off;
+bEOS := _off + cbSegment >= cbBuffer;
+bOk := TRUE;
 END_FUNCTION_BLOCK
 
 // ───────── a PID controller ─────────

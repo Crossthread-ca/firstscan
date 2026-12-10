@@ -300,9 +300,59 @@ END_VAR
 index := 1;
 END_FUNCTION_BLOCK
 
+TYPE EPlcPersistentStatus : (PS_None, PS_All, PS_Partial); END_TYPE
+
+// What the PLC knows about itself (TwinCAT_SystemInfoVarList._AppInfo).
+TYPE PlcAppSystemInfo :
+STRUCT
+    ObjId : OTCID;
+    TaskCnt : UDINT := 1;
+    OnlineChangeCnt : UDINT;
+    Flags : DWORD;
+    AdsPort : UINT := 851;
+    BootDataLoaded : BOOL;
+    OldBootData : BOOL;
+    AppTimestamp : DT;
+    KeepOutputsOnBP : BOOL;
+    ShutdownInProgress : BOOL;
+    LicensesPending : BOOL;
+    BSODOccured : BOOL;
+    LoggedIn : BOOL;
+    PersistentStatus : EPlcPersistentStatus;
+    TComSrvPtr : PVOID;
+    AppName : STRING(63) := 'Port_851';
+    ProjectName : STRING(63) := 'FirstScan';
+    ActivePlcForces : BOOL;
+    ActiveIoForces : BOOL;
+END_STRUCT
+END_TYPE
+
 VAR_GLOBAL
     _TaskInfo : ARRAY[1..1] OF PlcTaskSystemInfo;
+    _AppInfo : PlcAppSystemInfo;
 END_VAR
+
+// The time in units of 100 ns as two halves. It is the PLC's own time: it stands still within a cycle.
+FUNCTION_BLOCK GETCPUCOUNTER
+VAR_OUTPUT
+    cpuCntLoDW : UDINT;
+    cpuCntHiDW : UDINT;
+END_VAR
+VAR
+    {attribute 'hide'} _n : ULINT;
+END_VAR
+_n := TIME_TO_ULINT(TIME()) * 10000;
+cpuCntLoDW := ULINT_TO_UDINT(_n MOD 4294967296);
+cpuCntHiDW := ULINT_TO_UDINT(_n / 4294967296);
+END_FUNCTION_BLOCK
+
+// The same count for the PLC task alone, as one number.
+FUNCTION_BLOCK GETCPUACCOUNT
+VAR_OUTPUT
+    cpuAccountDW : UDINT;
+END_VAR
+cpuAccountDW := ULINT_TO_UDINT((TIME_TO_ULINT(TIME()) * 10000) MOD 4294967296);
+END_FUNCTION_BLOCK
 
 // One character from its code, and back.
 FUNCTION F_ToCHR : STRING

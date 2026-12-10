@@ -2137,3 +2137,84 @@ describe('motion: parameters, modulo moves, torque and the drive', () => {
     expect([v(plc, 'MAIN.rs.Busy'), v(plc, 'MAIN.rs.Error'), v(plc, 'MAIN.ax.Status.Error')]).toEqual([false, false, false])
   })
 })
+
+import { Files } from '../src/engine/libs/sysfile'
+
+describe('files: SysFile on a file system in memory', () => {
+  it('writes a file, reads it back and tells where it stands', () => {
+    const plc = good(prog(`h : SysFile.SysTypes.RTS_IEC_HANDLE; res, resClose, resMissing, eofBefore, eofAfter : SysTypes.RTS_IEC_RESULT;
+      sLine : STRING(40) := 'level;42$N'; sBack : STRING(40); nWritten, nRead, nSize, nSize2, nPos : ULINT; hMissing : RTS_IEC_HANDLE; step : INT;`, `
+      IF step = 0 THEN
+        h := SysFile.SysFileOpen(szFile := 'logs/tank.csv', am := SysFile.ACCESS_MODE.AM_APPEND_PLUS, pResult := ADR(res));
+        nWritten := SysFileWrite(hFile := h, pbyBuffer := ADR(sLine), ulSize := INT_TO_ULINT(LEN(sLine)), pResult := ADR(res));
+        nWritten := nWritten + SysFileWrite(h, ADR(sLine), INT_TO_ULINT(LEN(sLine)), 0);
+        SysFileGetPos(h, ADR(nPos));
+        nSize := SysFileGetSizeByHandle(h, 0);
+        SysFileSetPos(hFile := h, ulOffset := 9);
+        eofBefore := SysFileEOF(h);
+        nRead := SysFileRead(hFile := h, pbyBuffer := ADR(sBack), ulSize := 30, pResult := ADR(res));
+        eofAfter := SysFileEOF(h);
+        resClose := SysFile.SysFileClose(hFile := h);
+        nSize2 := SysFileGetSize('logs/tank.csv', 0);
+        hMissing := SysFileOpen('nothing.txt', AM_READ, ADR(resMissing));
+      END_IF
+      step := step + 1;`), 2)
+    expect([v(plc, 'MAIN.nWritten'), v(plc, 'MAIN.nPos'), v(plc, 'MAIN.nSize'), v(plc, 'MAIN.nRead'), v(plc, 'MAIN.sBack'), v(plc, 'MAIN.nSize2')]).toEqual([18, 18, 18, 9, 'level;42\n', 18])
+    expect([v(plc, 'MAIN.res'), v(plc, 'MAIN.resClose'), v(plc, 'MAIN.eofBefore'), v(plc, 'MAIN.eofAfter'), v(plc, 'MAIN.hMissing'), v(plc, 'MAIN.resMissing')]).toEqual([0, 0, 1, 0, -1, 0x10])
+    expect(plc.disk.list()).toEqual(['logs/tank.csv'])
+    expect(plc.disk.text('logs/tank.csv')).toBe('level;42\nlevel;42\n')
+    expect(plc.disk.openCount).toBe(0)
+  })
+
+  it('follows the access modes, and renames, copies, cuts and deletes', () => {
+    const disk = new Files()
+    disk.write('recipe.txt', 'speed=40')
+    const plc = new Plc([{ name: 'MAIN.st', text: prog(`h : RTS_IEC_HANDLE; s : STRING(40); buf : STRING(40) := 'XY'; r : ARRAY[0..9] OF RTS_IEC_RESULT; n, nCopied, nAfter : ULINT; bInvalid : BOOL; done : BOOL;`, `
+      IF NOT done THEN
+        h := SysFileOpen('recipe.txt', AM_READ, ADR(r[0]));
+        n := SysFileRead(h, ADR(s), 40, 0);
+        SysFileWrite(h, ADR(buf), 2, ADR(r[1]));           // opened to read only
+        SysFileClose(h);
+        r[2] := SysFileClose(h);                            // closed already
+        bInvalid := h <> SysFile.SysTypes.RTS_INVALID_HANDLE AND SysFileGetSizeByHandle(h, ADR(r[3])) = 0;
+        r[4] := SysFileCopy('copy.txt', 'recipe.txt', ADR(nCopied));
+        r[5] := SysFileRename('copy.txt', 'old/recipe.bak');
+        h := SysFileOpen('old/recipe.bak', AM_READ_PLUS, 0);
+        SysFileWrite(h, ADR(buf), 2, 0);                    // over the first two bytes
+        SysFileTruncate(h, 5);
+        SysFileClose(h);
+        h := SysFileOpen('recipe.txt', AM_WRITE, 0);        // a new, empty file
+        SysFileClose(h);
+        nAfter := SysFileGetSize('recipe.txt', 0);
+        r[6] := SysFileDelete('recipe.txt');
+        r[7] := SysFileDelete('recipe.txt');
+        r[8] := SysDir.CmpErrors.Errors.ERR_INVALID_HANDLE;
+        done := TRUE;
+      END_IF`) }], { ...OPTS, disk })
+    expect(errors(plc)).toEqual([])
+    plc.scan()
+    expect(plc.fault).toBeNull()
+    expect([v(plc, 'MAIN.n'), v(plc, 'MAIN.s'), v(plc, 'MAIN.nCopied'), v(plc, 'MAIN.nAfter'), v(plc, 'MAIN.bInvalid')]).toEqual([8, 'speed=40', 8, 0, true])
+    expect(v(plc, 'MAIN.r').slice(0, 9)).toEqual([0, 0x19, 0x14, 0x14, 0, 0, 0, 0x10, 0x14])
+    expect(disk.list()).toEqual(['old/recipe.bak'])
+    expect(disk.text('old/recipe.bak')).toBe('XYeed')
+  })
+
+  it('keeps the files through a reset and closes what was open', () => {
+    const plc = good(prog('h : RTS_IEC_HANDLE; s : STRING(10) := \'abc\'; n : INT;', `
+      IF n = 0 THEN h := SysFileOpen('a.txt', AM_WRITE, 0); SysFileWrite(h, ADR(s), 3, 0); END_IF
+      n := n + 1;`), 2)
+    expect(plc.disk.openCount).toBe(1)
+    plc.reset()
+    expect([plc.disk.openCount, plc.disk.text('a.txt')]).toEqual([0, 'abc'])
+  })
+
+  it('tells the project its name and counts the time in 100 ns', () => {
+    const plc = good(prog('fbCnt : GETCPUCOUNTER; fbAcc : GETCPUACCOUNT; nLo, nHi, nAcc : UDINT; sName : STRING; nTasks : UDINT; nCycle : UDINT; fbIdx : GETCURTASKINDEX;', `
+      fbCnt(cpuCntLoDW => nLo, cpuCntHiDW => nHi); fbAcc(cpuAccountDW => nAcc);
+      sName := TwinCAT_SystemInfoVarList._AppInfo.ProjectName; nTasks := _AppInfo.TaskCnt;
+      fbIdx(); nCycle := TwinCAT_SystemInfoVarList._TaskInfo[fbIdx.index].CycleCount;`), 4)
+    expect([v(plc, 'MAIN.nLo'), v(plc, 'MAIN.nHi'), v(plc, 'MAIN.nAcc'), v(plc, 'MAIN.sName'), v(plc, 'MAIN.nTasks')]).toEqual([plc.timeMs * 10000 - plc.cycleMs * 10000, 0, plc.timeMs * 10000 - plc.cycleMs * 10000, 'FirstScan', 1])
+    expect(v(plc, 'MAIN.nCycle')).toBeGreaterThan(0)
+  })
+})

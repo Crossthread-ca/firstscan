@@ -52,7 +52,7 @@ export interface Gvl {
 export function isBuiltInLibrary(name: string): boolean { const n = name.toLowerCase(); return LIBS.has(n) || n === 'tcunit' }
 
 /** What Beckhoff's libraries call their own lists of variables and constants. */
-const LIB_LISTS = new Set(['gvl', 'global_constants', 'global_variables', 'parameterlist', 'param', 'global_version'])
+const LIB_LISTS = new Set(['gvl', 'global_constants', 'global_variables', 'parameterlist', 'param', 'global_version', 'errors', 'handleconstants'])
 
 export interface SourceFile {
   name: string; text: string
@@ -108,7 +108,7 @@ export interface Ctx {
 
 const EMPTY: Obj = Object.freeze({}) as Obj
 const NOFRAME: Frame = { self: EMPTY, loc: EMPTY }
-const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_plctestframework', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
+const LIBS = new Set(['ibaselibrary', 'tc2_standard', 'tc2_system', 'tc2_utilities', 'tc2_math', 'tc3_module', 'tc2_mc2', 'tc2_mc2_drive', 'tc2_ethercat', 'tc3_plctestframework', 'sysfile', 'sysdir', 'systypes', 'cmperrors', 'twincat_systeminfovarlist', 'tc3_jsonxml', 'tc3_iotbase', 'tc2_tcpip', 'tc3_eventlogger', '__system', 'standard', 'tc2_string', 'tcunit'])
 const MAX_DEPTH = 256
 const NO_LOC: Loc = { file: -1, pos: 0, end: 0, line: 0, col: 0 }
 
@@ -1909,6 +1909,8 @@ export class Compiler {
         if (o.ns === undefined && isBuiltin(name)) return { r: 'builtin', name }
         // Tc3_EventLogger.GVL.nLangId: the lists of a built-in library have no names of their own here
         if (o.ns === undefined && LIB_LISTS.has(name) && !this.gvlByName.has(this.key(name, ctx.file))) return { r: 'lib' }
+        // SysFile.SysTypes.RTS_INVALID_HANDLE: a library named through the one that uses it
+        if (o.ns === undefined && LIBS.has(name)) return { r: 'lib' }
         return this.resolveName(name, raw, { pou: null, call: null, file: ctx.file, noProbe: true }, nloc, o.ns)
       }
       case 'gvl': {

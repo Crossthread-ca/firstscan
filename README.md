@@ -86,9 +86,14 @@ What it does today:
 - **A process screen** for the built-in demo: a surge drum with duty and standby transfer pumps and a
   high-high level shutdown, controlled by real PLC code (`samples/battery`). Change the setpoints, trip a
   pump, and watch the code react. It comes as a diagram and as a 3D view you can turn and zoom, with the
-  liquid level, the flow in the pipes and the state of each pump shown live.
+  liquid level, the flow in the pipes and the state of each pump shown live. In 3D the station stands
+  where such a station would: on a fenced gravel lease on the prairie, with its control building, the
+  pump jacks of the wells nodding in the distance while oil comes in, and the plant it pumps to on the
+  horizon. The light theme shows it by day, the dark theme at dusk with the floodlights on.
 
-![The pump station in 3D: the drum with its level, the pumps, flow in the pipes](docs/gateway-3d.png)
+![The pump station in 3D: the drum with its level, the pumps, flow in the pipes, on its fenced lease](docs/gateway-3d.png)
+
+![The same station at dusk, in the dark theme: floodlights on, the sun setting behind a pump jack](docs/gateway-3d-dusk.png)
 - **Accounts and an audit log.** Viewer, operator and administrator roles. Every write, sign-in and
   change of settings is recorded with who did it.
 
@@ -286,6 +291,12 @@ shutdown valve, pumps, skid, pipe supports) is drawn from generated 3D models, m
 pictures produced the same way; the pipes are drawn by the view itself and laid to wherever the
 equipment's nozzles are. To use your own models, replace the files in
 `src/gateway/ui/assets/models/` (the folder's README says what the view expects of each).
+
+The place the station stands in has no files behind it. The ground, the sky and its clouds, the
+fence, the control building, the pump jacks, the power line and everything out to the horizon are
+drawn by the view itself (`src/gateway/ui/site3d.ts`), from simple shapes and from pictures it
+paints when it starts. On a computer that draws 3D without a graphics card, such as a remote desktop
+or a virtual machine, the view draws a plainer version of the same place so that it stays usable.
 
 ## Licence
 

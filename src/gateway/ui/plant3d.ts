@@ -4,13 +4,14 @@
 //
 // The equipment is drawn from model files when they are given (see assets/models)
 // and from simple shapes otherwise. The pipes are always drawn here, laid to
-// wherever the equipment's nozzles turn out to be.
+// wherever the equipment's nozzles turn out to be. The ground it stands on, the sky and
+// everything round it come from site3d.ts.
 
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { BatteryState } from '../../scenes/battery'
+import { buildSite } from './site3d'
 
 export interface Plant3dOptions {
   /** Called when someone clicks a pump (to trip or reset it). */
@@ -76,6 +77,20 @@ async function loadPart(loader: GLTFLoader, url: string | undefined, prepare?: (
   } catch { return null }
 }
 
+/**
+ * True when this browser draws 3D with the processor alone, with no graphics card to help: on a
+ * remote desktop or a virtual machine. The view then draws a plainer picture, to stay usable.
+ */
+function drawnBySoftware(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2')
+    const info = gl?.getExtension('WEBGL_debug_renderer_info')
+    const name = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : ''
+    gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)
+  } catch { return false }
+}
+
 /** The box around the points that pass `keep`. */
 const among = (pts: THREE.Vector3[], keep: (p: THREE.Vector3) => boolean) => new THREE.Box3().setFromPoints(pts.filter(keep))
 
@@ -85,38 +100,27 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
   const labelLayer = document.createElement('div')
   labelLayer.className = 'gw-3d-labels'
   host.append(wrap)
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  const plain = drawnBySoftware()
+  const renderer = new THREE.WebGLRenderer({ antialias: !plain })
+  // until the first picture is drawn, the page's own sky shows instead of a black box
+  renderer.domElement.style.visibility = 'hidden'
+  renderer.setPixelRatio(plain ? 1 : Math.min(window.devicePixelRatio || 1, 2))
   renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   wrap.append(renderer.domElement, labelLayer)
 
   const scene = new THREE.Scene()
-  // soft surroundings for the metal to reflect
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-  scene.environmentIntensity = 0.55
-  const camera = new THREE.PerspectiveCamera(38, 2, 0.1, 200)
+  const camera = new THREE.PerspectiveCamera(38, 2, 0.3, 3000)
   camera.position.set(6.7, 4.5, 10.0)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.target.set(0.7, 1.45, 0)
   controls.enableDamping = true
   controls.maxPolarAngle = Math.PI * 0.49
-  controls.minDistance = 4; controls.maxDistance = 26
+  controls.minDistance = 4; controls.maxDistance = 44
   controls.autoRotate = true; controls.autoRotateSpeed = 0.35
   controls.addEventListener('start', () => { controls.autoRotate = false })
-
-  // light: a low warm sun and a cool sky, like early evening
-  scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x5a5044, 1.15))
-  const sun = new THREE.DirectionalLight(0xffe2b8, 2.4)
-  sun.position.set(-6, 9, 5)
-  sun.castShadow = true
-  sun.shadow.mapSize.set(2048, 2048)
-  Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 30 })
-  sun.shadow.bias = -0.0005
-  scene.add(sun)
 
   const mat = (color: number, metalness = 0.55, roughness = 0.45) => new THREE.MeshStandardMaterial({ color, metalness, roughness })
   const shade = <T extends THREE.Object3D>(o: T): T => { o.traverse(x => { if ((x as THREE.Mesh).isMesh) { x.castShadow = true; x.receiveShadow = true } }); return o }
@@ -140,12 +144,15 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
   ])
   loading.remove()
 
-  // ── ground and skid ──
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 64), new THREE.MeshStandardMaterial({ color: 0x8b8578, roughness: 1, metalness: 0 }))
-  ground.rotation.x = -Math.PI / 2
-  ground.receiveShadow = true
-  scene.add(ground)
+  // ── the place it stands in, and the skid ──
   const SKID = { x0: -1.95, x1: 4.75, halfWidth: 1.6 }
+  // the inlet line comes up out of the ground at INLET_X; the outlet line goes back down at OUTLET_X
+  const INLET_X = -5.2, OUTLET_X = 6.9, PUMP_X = 2.55
+  const site = buildSite(scene, renderer, {
+    slab: { x0: SKID.x0 - 0.8, x1: SKID.x1 + 0.8, halfWidth: SKID.halfWidth + 0.8 },
+    stains: [[PUMP_X + 0.3, -1.0], [PUMP_X + 0.3, 1.0], [-0.4, 0.5]],
+    inletX: INLET_X, outletX: OUTLET_X, plain,
+  })
   let SKID_TOP = 0.16
   if (skidPart) {
     // stretched to the size of the station: a deck is a deck
@@ -328,7 +335,7 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
   const valveLamp = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), new THREE.MeshStandardMaterial({ color: 0x22c55e }))
   valveLamp.position.set(VALVE_X, valveTop + 0.09, 0)
   scene.add(valveLamp)
-  pipe([[-5.2, INLET_Y, 0], [valveEnds[0], INLET_Y, 0]], INLET_R, inFlow)
+  pipe([[INLET_X, -0.1, 0], [INLET_X, INLET_Y, 0], [valveEnds[0], INLET_Y, 0]], INLET_R, inFlow)
   pipe([[valveEnds[1], INLET_Y, 0], [-R - 0.14, INLET_Y, 0]], INLET_R, inFlow)
   nozzle(-1, INLET_Y, INLET_R)
 
@@ -336,7 +343,7 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
   // A pump stands at PUMP_X. `suction` and `discharge` are where the pipes meet it, measured from
   // that place: the end of the suction nozzle and the top of the discharge nozzle. `foot` is the
   // space the pump takes up.
-  const PUMP_X = 2.55, NOZZLE_X = -0.25
+  const NOZZLE_X = -0.25
   let suction = new THREE.Vector3(-0.12, 0.72, 0), discharge = new THREE.Vector3(0, 1.18, 0)
   let foot = new THREE.Box3(new THREE.Vector3(-0.3, 0, -0.3), new THREE.Vector3(1.2, 1.18, 0.3))
   if (pumpPart) {
@@ -363,7 +370,7 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
     pipe([[1.5, lineY, z], [PUMP_X + suction.x, lineY, z]], 0.09, flow)
     pipe([[riserX, riserY, z + discharge.z], [riserX, HEADER_Y, z + discharge.z], [riserX, HEADER_Y, 0]], 0.08, flow)
   }
-  pipe([[riserX, HEADER_Y, 0], [6.4, HEADER_Y, 0]], 0.1, outFlow)
+  pipe([[riserX, HEADER_Y, 0], [OUTLET_X, HEADER_Y, 0], [OUTLET_X, -0.1, 0]], 0.1, outFlow)
 
   interface PumpView { group: THREE.Group; beacon: THREE.Mesh; body: THREE.Object3D; index: 0 | 1 }
   const builtInPump = () => {
@@ -478,11 +485,15 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
       m.emissive.setHex(s.tripped ? (Math.floor(now / 400) % 2 ? 0xff2a2a : 0x330000) : s.running ? 0x16a34a : 0x000000)
       p.body.position.y = s.running ? Math.sin(now / 18 + p.index) * 0.004 : 0   // a running pump hums
     }
+    site.update(now, dt, st.inflow / 50)
     controls.update()
     renderer.render(scene, camera)
+    renderer.domElement.style.visibility = ''
+    // from far off the small labels would pile up on each other: only the drum keeps its label
+    const far = camera.position.distanceTo(controls.target) > 27
     for (const l of labels) {
       tmp.copy(l.at).project(camera)
-      const visible = tmp.z < 1
+      const visible = tmp.z < 1 && (!far || l.el.classList.contains('big'))
       l.el.style.display = visible ? '' : 'none'
       const text = l.text()
       if (l.el.textContent !== text) { l.el.textContent = text; l.half = 0 }
@@ -494,9 +505,9 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
       l.el.classList.toggle('good', !!l.good?.())
     }
   }
-  // far ground fades into the colour the page paints at the horizon
+  // the light theme shows the station by day, the dark theme at dusk with its lights on
   const dark = () => { const t = document.documentElement.getAttribute('data-theme'); return t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches) }
-  const sky = () => { scene.fog = new THREE.Fog(dark() ? 0x6b5a4a : 0xd6d0c2, 14, 60); sun.intensity = dark() ? 1.5 : 2.4 }
+  const sky = () => site.setDusk(dark())
   sky()
   const themeWatch = new MutationObserver(sky)
   themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -506,7 +517,7 @@ export async function mountPlant3d(host: HTMLElement, st: BatteryState, opts: Pl
     destroy() {
       dead = true
       themeWatch.disconnect()
-      pmrem.dispose()
+      site.dispose()
       cancelAnimationFrame(raf)
       controls.dispose()
       renderer.dispose()

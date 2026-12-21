@@ -200,7 +200,8 @@ class Trail {
           float w = width * projectionMatrix[1][1] * (0.35 + 0.65 * info.y);
           c.xy += vec2(-d.y, d.x) * info.x * w / vec2(size.x / size.y, 1.0); gl_Position = c; }`,
       fragmentShader: `uniform vec3 color; uniform float gain; uniform float fade; varying vec2 vi;
-        void main() { float e = 1.0 - abs(vi.x); float core = smoothstep(0.0, 0.7, e); gl_FragColor = vec4(color * gain, core * mix(sqrt(vi.y), vi.y * vi.y, fade)); }`,
+        // at the trail's end the smoothing of edges reads a little past it, below 0: the root of that is no number, and the glow spreads it over the whole picture
+        void main() { float e = 1.0 - abs(vi.x), left = clamp(vi.y, 0.0, 1.0); float core = smoothstep(0.0, 0.7, e); gl_FragColor = vec4(color * gain, core * mix(sqrt(left), left * left, fade)); }`,
       transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
     })
     this.mesh = new THREE.Mesh(g, this.mat)

@@ -1,0 +1,167 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="MAIN" Id="{f1257ca4-0000-4000-8000-000000000029}" SpecialFunc="None">
+    <Declaration><![CDATA[// A robot picks boxes off a moving belt and stacks them on a pallet.
+// This program is all the control there is: it plans the path and works out
+// the six joint angles in every cycle.
+PROGRAM MAIN
+VAR CONSTANT
+    BOXES      : INT   := 18;         // on a full pallet: two layers of nine
+    CAMERA_X   : LREAL := -1000.0;    // where the camera looks at the belt, mm
+    BELT_Y     : LREAL := -1050.0;    // middle of the belt
+    BOX_TOP    : LREAL := 920.0;      // top of a box on the belt
+    PICK_FROM  : LREAL := -760.0;     // a box can be fetched from here on ...
+    PICK_TO    : LREAL := 330.0;      // ... and the belt waits when one gets this far
+    COUNTS     : LREAL := 10.0;       // encoder counts per mm
+    QUEUE_MAX  : INT   := 7;
+END_VAR
+VAR
+    eStep      : E_Step;
+    bRunning   : BOOL;
+    fOverride  : LREAL;               // 0 = stands still, 1 = full speed
+    fDt        : LREAL;               // seconds per cycle
+
+    fbCamera   : R_TRIG;
+    aQueue     : ARRAY[0..QUEUE_MAX] OF ST_Box;    // boxes on their way
+    nIn, nOut  : INT;
+    stBox      : ST_Box;              // the one the robot is after
+    stBoxNow   : ST_Pose;             // where that one is at this moment
+    fNextX     : LREAL;               // where the first box in the queue is
+
+    stWait     : ST_Pose := (fX := -200.0, fY := -820.0, fZ := 1250.0);
+    stStart    : ST_Pose;             // where the current move began
+    stPose     : ST_Pose := (fX := -200.0, fY := -820.0, fZ := 1250.0);
+    fbMove     : FB_ArchMove;
+    fbArm      : FB_RobotKinematics;
+    bClear     : BOOL := TRUE;        // the gripper is away from the pallet
+    fbDwell    : TON;                 // time for the vacuum
+    fbPallet   : R_TRIG;
+    nPlaced    : INT;                 // boxes on this pallet
+    nTotal     : UDINT;
+    nMissed    : UDINT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fDt := UDINT_TO_LREAL(_TaskInfo[1].CycleTime) * 1.0E-7;
+
+// 1. Start, stop and safety. After somebody has stepped through the light
+//    curtain, only the start button brings the robot back to life.
+IF NOT bStop OR NOT bCurtainClear OR NOT bDrivesOk THEN
+    bRunning := FALSE;
+ELSIF bStart THEN
+    bRunning := TRUE;
+END_IF
+
+// Stopping means slowing down along the path: time itself runs slower.
+IF bRunning THEN
+    fOverride := MIN(fOverride + fDt / 0.6, 1.0);
+ELSE
+    fOverride := MAX(fOverride - fDt / 0.25, 0.0);
+END_IF
+
+// 2. The camera sees every box once. Keep what it saw in a queue.
+fbCamera(CLK := bCameraBox);
+IF fbCamera.Q THEN
+    aQueue[nIn].nEncoder := nEncoder;
+    aQueue[nIn].fY       := fCameraY;
+    aQueue[nIn].fAngle   := fCameraAngle;
+    nIn := (nIn + 1) MOD (QUEUE_MAX + 1);
+END_IF
+
+// The encoder says how far a box has travelled since then.
+fNextX := CAMERA_X + UDINT_TO_LREAL(nEncoder - aQueue[nOut].nEncoder) / COUNTS;
+stBoxNow.fX   := CAMERA_X + UDINT_TO_LREAL(nEncoder - stBox.nEncoder) / COUNTS;
+stBoxNow.fY   := BELT_Y + stBox.fY;
+stBoxNow.fZ   := BOX_TOP;
+stBoxNow.fYaw := stBox.fAngle;
+
+// 3. The sequence.
+CASE eStep OF
+    E_Step.Waiting:
+        stStart := stPose;
+        IF nPlaced >= BOXES AND bClear THEN
+            eStep := E_Step.ChangePallet;
+        ELSIF nPlaced < BOXES AND nIn <> nOut AND fNextX > PICK_FROM AND bRunning THEN
+            stBox   := aQueue[nOut];
+            nOut    := (nOut + 1) MOD (QUEUE_MAX + 1);
+            fbMove.Start();
+            eStep   := E_Step.GoToBox;
+        ELSIF NOT bClear THEN        // no box yet: wait above the belt
+            fbMove.Start();
+            eStep   := E_Step.GoToWait;
+        END_IF
+
+    E_Step.GoToBox:                  // the target moves with the belt
+        fbMove(stFrom := stStart, stTo := stBoxNow, fDt := fDt * fOverride, stPose => stPose);
+        IF fbMove.bDone THEN
+            eStep := E_Step.Grip;
+        END_IF
+
+    E_Step.Grip:                     // ride along until the vacuum holds
+        stPose := stBoxNow;
+        bGripper := TRUE;
+        IF bVacuumOk THEN
+            fbMove.Start();
+            eStep := E_Step.GoToPallet;
+        ELSIF fbDwell.Q THEN         // nothing there: let it go
+            bGripper := FALSE;
+            nMissed  := nMissed + 1;
+            bClear   := FALSE;
+            eStep    := E_Step.Waiting;
+        END_IF
+
+    E_Step.GoToPallet:
+        bClear := FALSE;
+        fbMove(stFrom := stBoxNow, stTo := F_PalletPose(nPlaced), fDt := fDt * fOverride, stPose => stPose);
+        IF fbMove.bDone THEN
+            eStep := E_Step.Release;
+        END_IF
+
+    E_Step.Release:
+        bGripper := FALSE;
+        IF NOT bVacuumOk THEN
+            nPlaced := nPlaced + 1;
+            nTotal  := nTotal + 1;
+            eStep   := E_Step.Waiting;
+        END_IF
+
+    E_Step.GoToWait:
+        fbMove(stFrom := stStart, stTo := stWait, fDt := fDt * fOverride, stPose => stPose);
+        IF fbMove.bDone THEN
+            bClear := TRUE;
+            eStep  := E_Step.Waiting;
+        END_IF
+
+    E_Step.ChangePallet:
+        bPalletAway := TRUE;
+        IF fbPallet.Q THEN           // an empty one has arrived
+            bPalletAway := FALSE;
+            nPlaced := 0;
+            eStep := E_Step.Waiting;
+        END_IF
+END_CASE
+fbDwell(IN := eStep = E_Step.Grip, PT := T#700MS);
+fbPallet(CLK := bPalletReady);
+
+// 4. From the pose to the joints.
+fbArm(stPose := stPose);
+fJoint1 := fbArm.aJoint[1];
+fJoint2 := fbArm.aJoint[2];
+fJoint3 := fbArm.aJoint[3];
+fJoint4 := fbArm.aJoint[4];
+fJoint5 := fbArm.aJoint[5];
+fJoint6 := fbArm.aJoint[6];
+bDrivesOn := bDrivesOk;
+
+// 5. The belt runs, but never past the robot with a box it has not fetched yet.
+bBelt := bRunning AND NOT (nIn <> nOut AND fNextX > PICK_TO);
+
+bLampGreen  := bRunning;
+bLampYellow := NOT bRunning AND bCurtainClear AND bDrivesOk;
+bLampRed    := NOT bCurtainClear OR NOT bDrivesOk;
+
+// Try it: set fbMove.fSpeed to 1000.0 in the watch list, or change the
+// pattern in F_PalletPose while the robot works.]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

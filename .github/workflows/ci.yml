@@ -22,3 +22,7 @@ jobs:
           node bin/firstscan.mjs test samples/unit-tests
           node bin/firstscan.mjs check samples/tank
           node bin/firstscan.mjs gateway --help
+          node bin/firstscan.mjs ide --help
+          node bin/firstscan.mjs sysml examples/sysml/pump.sysml --check
+          node bin/firstscan.mjs sysml examples/sysml/pump-broken.sysml --check && exit 1 || test $? -eq 1
+          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/bin/firstscan.mjs" new Fresh && node "$GITHUB_WORKSPACE/bin/firstscan.mjs" check Fresh

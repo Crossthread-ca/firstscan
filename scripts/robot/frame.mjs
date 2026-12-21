@@ -1,0 +1,18 @@
+// The packed builds: straight from disk, and inside a sandboxed frame. Usage: node scripts/robot/frame.mjs outDir fileUrl name [framed]
+import { chromium } from 'playwright-core'
+const [out, url, name, framed] = process.argv.slice(2)
+const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] })
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' })
+page.on('pageerror', e => console.log(name, 'pageerror', e.message)); page.on('console', m => { if (m.type() === 'error') console.log(name, 'console', m.text().slice(0, 200)) })
+await page.goto(url); await page.waitForTimeout(1200)
+const f = framed ? page.frames()[1] : page.mainFrame()
+await f.getByRole('button', { name: /First steps|Examples|Blinker|Sorter|Motor|Tank|Crossing|Conveyor/i }).first().click({ timeout: 3000 })
+await f.getByText('Robot cell', { exact: true }).first().click({ timeout: 3000 })
+await f.waitForSelector('.r3-canvas', { timeout: 5000 }); await f.locator('.r3 .go').click(); await page.waitForTimeout(3500)
+await f.locator('.r3 .icon').click(); await page.waitForTimeout(700)
+const box = await f.locator('.r3').boundingBox()
+console.log(name, 'enlarged to', JSON.stringify(box), await f.locator('.r3-count').innerText())
+await page.screenshot({ path: `${out}/build-${name}.png` })
+await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+console.log(name, 'after Escape', (await f.locator('.r3').boundingBox()).height)
+await browser.close()

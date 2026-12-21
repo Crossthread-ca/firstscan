@@ -14,6 +14,8 @@ export interface SavedProject {
   cycleMs?: number
   scope?: string[]
   modified?: boolean
+  /** The SysML v2 model the files are made from. */
+  sysml?: string
 }
 
 const b64url = (u8: Uint8Array) => {
@@ -29,7 +31,7 @@ const unb64url = (s: string) => {
 }
 
 export function encodeProject(p: SavedProject): string {
-  const slim = { v: 1, f: p.files.map(f => [f.name, f.text, f.readOnly ? 1 : 0]), e: p.example ?? null, s: p.scene ?? null, c: p.cycleMs ?? 10, o: p.scope ?? [] }
+  const slim = { v: 1, f: p.files.map(f => [f.name, f.text, f.readOnly ? 1 : 0]), e: p.example ?? null, s: p.scene ?? null, c: p.cycleMs ?? 10, o: p.scope ?? [], ...(p.sysml === undefined ? {} : { m: p.sysml }) }
   return b64url(deflateSync(strToU8(JSON.stringify(slim)), { level: 9 }))
 }
 
@@ -40,7 +42,7 @@ export function decodeProject(data: string): SavedProject | null {
     const files: ProjectFile[] = o.f.filter((x: any) => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string')
       .map((x: any) => ({ name: x[0], text: x[1], readOnly: !!x[2] }))
     if (!files.length) return null
-    return { v: 1, files, example: typeof o.e === 'string' ? o.e : null, scene: typeof o.s === 'string' ? o.s : null, cycleMs: typeof o.c === 'number' ? o.c : 10, scope: Array.isArray(o.o) ? o.o.filter((x: any) => typeof x === 'string') : [], modified: true }
+    return { v: 1, files, example: typeof o.e === 'string' ? o.e : null, scene: typeof o.s === 'string' ? o.s : null, cycleMs: typeof o.c === 'number' ? o.c : 10, scope: Array.isArray(o.o) ? o.o.filter((x: any) => typeof x === 'string') : [], modified: true, ...(typeof o.m === 'string' ? { sysml: o.m } : {}) }
   } catch {
     return null
   }
@@ -117,7 +119,7 @@ export async function readDrop(dt: DataTransfer): Promise<Incoming[]> {
     const entry = (item as any).webkitGetAsEntry?.()
     if (entry) entries.push(entry)
   }
-  const wanted = (n: string) => /\.(TcPOU|TcGVL|TcDUT|TcIO|st|txt|exp|plcproj)$/i.test(n)
+  const wanted = (n: string) => /\.(TcPOU|TcGVL|TcDUT|TcIO|st|txt|exp|plcproj|sysml)$/i.test(n)
   if (entries.length) {
     const walk = async (entry: any, path: string): Promise<void> => {
       if (out.length > 3000) return

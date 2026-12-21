@@ -22,8 +22,12 @@ Usage
   firstscan check <path>             Report errors and warnings. Exit code 1 if there are errors.
   firstscan run   <path> [options]   Run the project and print what it did.
   firstscan test  <path> [options]   Run TcUnit-style test suites. Exit code 1 if a test fails.
+  firstscan ide   [folder]           Edit, run and test the project in the browser, saving to its files.
+  firstscan new   <name>             Make a new TwinCAT PLC project.
   firstscan gateway [options]        Start the gateway: live tags, trends and alarms in the browser.
                                      See firstscan gateway --help.
+  firstscan sysml <file.sysml>       Turn a SysML v2 model into Structured Text and check its
+                                     requirements. See firstscan sysml --help.
 
 <path> is a TwinCAT PLC project folder (with a .plcproj), a folder of
 .TcPOU / .TcGVL / .TcDUT / .TcIO or .st files, or a single file.
@@ -269,7 +273,7 @@ export function cli(argv: string[], out: Out): number {
     if (!(cycleMs > 0)) throw new Error('--cycle must be a positive number of milliseconds')
     const time = opt('--time'), cycles = opt('--cycles'), watch = opt('--watch'), timeout = opt('--timeout')
     const [cmd, path, ...rest] = args
-    if (!['check', 'run', 'test'].includes(cmd)) throw new Error(`Unknown command "${cmd}". Use check, run or test (see firstscan --help)`)
+    if (!['check', 'run', 'test'].includes(cmd)) throw new Error(`Unknown command "${cmd}". Use ide, new, check, run, test, gateway or sysml (see firstscan --help)`)
     if (!path) throw new Error(`${cmd} needs a path: firstscan ${cmd} <folder or file>`)
     if (rest.length) throw new Error(`Unexpected "${rest[0]}"`)
     const projects = loadProjects(path, { libraries: !noLibraries })

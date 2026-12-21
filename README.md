@@ -3,13 +3,75 @@
 Run, check and test TwinCAT-style Structured Text without a PLC.
 
 FirstScan is an open-source engine for IEC 61131-3 Structured Text in the TwinCAT 3 dialect, and the tools
-built on it: a playground in the browser, a single HTML file that works offline, a command-line tool for
-build servers, and a gateway with live tags, trends and alarms. No Windows, no TwinCAT installation,
-no licence.
+built on it: an editor for your own TwinCAT projects, a playground in the browser, a single HTML file that
+works offline, a command-line tool for build servers, and a gateway with live tags, trends and alarms.
+No Windows, no TwinCAT installation, no licence.
 
 **[Try the playground](https://crossthread-ca.github.io/firstscan/)** · **[Try the gateway](https://crossthread-ca.github.io/firstscan/gateway/)** · [Download the single file](https://github.com/Crossthread-ca/firstscan/releases/latest) · [Set it up from source](#set-up)
 
 ![The playground: code on the left, a pedestrian crossing controlled by that code and a scope on the right](docs/screenshot.png)
+
+[![A six-axis robot stacking boxes on a pallet has stopped because a person stands in the light curtain](docs/robot.jpg)](https://crossthread-ca.github.io/firstscan/#robot)
+
+The [robot cell](https://crossthread-ca.github.io/firstscan/#robot) is one of the examples. Everything the arm does comes from the Structured Text beside it: the joint
+angles, the path, following the belt and stopping for a person. Change a line while it runs and watch.
+
+## Your own project
+
+![A TwinCAT project open in the editor: its files on the left, the code with live values, the watch list](docs/ide.png)
+
+FirstScan opens a TwinCAT PLC project from a folder, edits it, runs it, tests it and saves to the same files.
+
+```sh
+firstscan ide ./MyPlcProject     # opens in your browser, saves to the folder
+firstscan new MyProject          # or start with an empty project
+```
+
+In Chrome and Edge the [playground](https://crossthread-ca.github.io/firstscan/) can also open a folder by itself, with nothing installed:
+press the project name at the top and choose *Open a folder*. Library projects are only found with
+`firstscan ide`, because the page can see no more than the folder it was given.
+
+- **Only what you edit changes.** The code goes back into its own place in the `.TcPOU`, `.TcGVL`, `.TcDUT` or
+  `.TcIO` file. Ids, folders, line ends, ladder and CFC drawings and everything FirstScan does not know stay
+  as they are, so version control shows the lines you changed and no others. New, renamed and deleted files
+  are entered in the `.plcproj`.
+- **Nothing is overwritten behind your back.** When TwinCAT, git or another editor changes a file, it is loaded
+  again. If you were editing that file, you choose which version stays. Text that a TwinCAT file has no place
+  for, or a comment that is never closed, is not saved, and the reason is shown with its line.
+- **Finding your way.** Go to a declaration (F12, or Ctrl or Cmd and a click), list every use of a name
+  (Shift+F12), go to a file, function block or method by name (Ctrl/Cmd+P), search all files (Ctrl/Cmd+Shift+F).
+- **Run and test.** The code runs in the page with live values, as in the playground. Projects with TcUnit tests
+  or tests for Beckhoff's framework get a Tests tab.
+
+`firstscan ide` answers on this computer only, to the browser that opened the address with its key, and reads
+and writes nothing outside the folder you gave it.
+
+How far this is tested: saving was tried on the 2,051 object files of ten public repositories, with one edit in
+each of their 9,916 declarations and bodies and with tens of thousands of random ones. The saved files have not
+been opened in TwinCAT itself yet, and neither has a project made with `firstscan new`. Keep your project in
+version control, and please open an issue if TwinCAT says anything about a file.
+
+It is not a replacement for TwinCAT XAE: it cannot draw ladder or CFC, set up I/O, or download to a controller.
+
+## From a SysML v2 model
+
+![A SysML v2 model of a pump, its requirements, and the two scans that break one of them](docs/sysml.png)
+
+Write the system as a model in SysML v2 text: its parts, their states, and what must always be true. FirstScan
+turns it into Structured Text and tries to break the requirements against the code it made, with every
+combination of the inputs from every state the program can reach.
+
+```sh
+firstscan sysml pump.sysml --check       # does every requirement hold? If not, how is it broken
+firstscan sysml pump.sysml --out plc     # write TwinCAT files
+```
+
+In the playground, pick one of the models at the end of the examples menu, or open a `.sysml` file. The code
+follows the model as you edit it, and keeps running.
+
+It reads a part of SysML v2, and says so with the line when a model uses something else. The answer is about the
+code in the simulator, not about the machine, and it is not a safety certificate. [What is supported, and what
+the check covers](docs/sysml.md).
 
 ## The playground and the command line
 
@@ -146,9 +208,10 @@ You need [Node.js](https://nodejs.org) 20.19 or newer.
 ```sh
 git clone https://github.com/Crossthread-ca/firstscan.git
 cd firstscan
-npm install            # also builds the command-line tool and the gateway
+npm install            # also builds the command-line tool, the editor and the gateway
 
 npm run dev            # the playground on http://localhost:5190
+npx firstscan ide ./MyPlcProject   # the editor, on a project of yours
 npx firstscan --help   # the command line
 npx firstscan gateway  # the gateway on http://localhost:8088
 npm test               # the test suite
@@ -258,12 +321,14 @@ replacement for testing on the real controller before a machine moves.
 | Path | What it is |
 | --- | --- |
 | `src/engine/` | Lexer, parser, type checker and compiler (to JavaScript closures), the runtime, the built-in libraries (written in Structured Text, see `prelude.ts` and `libs/`), the TwinCAT file reader and writer. No browser needed. |
+| `src/ide/` | Working on a folder: the project and its unsaved edits (`workspace.ts`), reading and writing it (`disk.ts` in the browser, `server.ts` behind `firstscan ide`), finding declarations. Writing into TwinCAT files is `src/engine/tcsave.ts` and `tcsplit.ts`. |
+| `src/sysml/` | SysML v2: reading a model (`parser.ts`), making Structured Text of it (`translate.ts`), trying to break its requirements (`check.ts`). |
 | `src/cli/` | The `firstscan` command. |
 | `src/gateway/` | The gateway: `core.ts` (devices, tags, history, alarms, roles; runs in Node and in the browser), `server.ts` (sign-in, live updates, storage), `ads/` (the ADS protocol: client, server, and the memory image of a simulated PLC), `ui/` (the web interface). |
 | `src/scenes/` | The virtual machines: a model with the physics, testable without a browser, and an SVG view. |
 | `src/ui/` | Editor (CodeMirror 6), watch list, scope, import, export, sharing. |
 | `src/examples.ts` | The example projects. Each one that has a machine must solve it in the tests. |
-| `tests/` | Unit tests. `scripts/e2e.mjs` is a click-through test in a headless browser. |
+| `tests/` | Unit tests. `scripts/e2e.mjs` and `scripts/e2e-ide.mjs` are click-through tests in a headless browser. |
 
 ## Roadmap
 
@@ -271,7 +336,8 @@ replacement for testing on the real controller before a machine moves.
 - More libraries: the controller toolbox, motion parameters and torque, files
 - The simulated MQTT broker, network and EtherCAT bus shown in the playground and the gateway, and a
   bridge from the broker and the network to real ones
-- Library projects in the playground, not only on the command line
+- Library projects when the browser opens a folder by itself, not only with `firstscan ide`
+- The editor: renaming a name everywhere it is used, comparing two versions of a file
 - Motion: coupling and cams, jerk-limited profiles, a machine with axes to look at
 - A `UNION` that overlays its members, the array asserts of TcUnit in the stand-in
 - ADS in the field: testing against physical controllers, adding routes from the gateway, notifications
@@ -281,7 +347,8 @@ replacement for testing on the real controller before a machine moves.
 - More machines, and a way to describe your own
 - An npm package, so `npx firstscan` works without cloning
 
-Ideas and bug reports are welcome as issues. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Ideas and bug reports are welcome as issues, and pull requests are welcome too: fork the repository, make a
+branch, open the request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Pictures and models
 

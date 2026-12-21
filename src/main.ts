@@ -1,14 +1,21 @@
 import '@fontsource-variable/manrope'
 import '@fontsource-variable/jetbrains-mono'
 import './style.css'
+import './robot/robot.css'
 
 import type { Diagnostic } from './engine/ast'
 import { builtinNames } from './engine/builtins'
 import { LIBRARIES } from './engine/libs'
 import { Plc, type Sym } from './engine/plc'
-import { readTests } from './engine/tcunit'
+import { SaveError } from './engine/tcsave'
+import { hasRealTcUnit, readTests, runTests, type TestRun } from './engine/tcunit'
 import { formatValue, typeName, type PouInfo, type Type } from './engine/types'
 import { EXAMPLES, exampleById, exampleFiles, sceneById, type Example, type ProjectFile } from './examples'
+import { canPickFolder, ChangedOnDisk, FolderDisk, lastFolder, rememberFolder, servedByIde, ServerDisk, type Disk } from './ide/disk'
+import { Explorer } from './ide/explorer'
+import { definitionAt, nameAt, symbolsIn } from './ide/symbols'
+import { Workspace, type Drafts } from './ide/workspace'
+import { translateSysml, type SysmlResult } from './sysml'
 import type { SceneDef, SceneIo, SceneModel, SceneView } from './scenes/scene'
 import { clear, h, icon } from './ui/dom'
 import { createEditor, type InlineValue, type NameInfo } from './ui/editor'
@@ -17,6 +24,7 @@ import {
   zipTwinCat, type Incoming, type SavedProject,
 } from './ui/project'
 import { Scope } from './ui/scope'
+import { MODEL_ID, MODELS, modelById, modelDiagnostics, Requirements } from './ui/sysml'
 import { Watch } from './ui/watch'
 
 /** Built for a sandboxed frame: no downloads, no shareable address. */
@@ -42,10 +50,18 @@ let view: SceneView | null = null
 let io: SceneIo = { in: () => {}, out: () => false }
 let missingIo: string[] = []
 let logSeen = 0
-let tool: 'watch' | 'scope' | 'messages' = 'watch'
+let tool: 'watch' | 'scope' | 'messages' | 'tests' | 'reqs' = 'watch'
 let unseenErrors = 0
 interface Msg { t: number; level: 'sys' | 'hint' | 'warn' | 'error'; text: string }
 const messages: Msg[] = []
+/** The project opened from a folder; null in the playground. Then `files` is its list of files. */
+let ws: Workspace | null = null
+/** The SysML v2 model the project is made from. All its other files are then the translation, and read-only. */
+let source: { text: string; result: SysmlResult } | null = null
+/** With a folder open, only the files that were opened have a tab. */
+let openTabs: string[] = []
+/** Why a file could not be saved, until it is. */
+const saveProblems = new Map<string, { msg: string; line: number }>()
 
 // ───────── skeleton ─────────
 const app = document.getElementById('app')!
@@ -65,12 +81,15 @@ const el = {
   toolTabs: h('div', { class: 'tool-tabs', role: 'tablist' }),
   watchPane: h('div', { class: 'tool-pane' }),
   scopePane: h('div', { class: 'tool-pane' }),
+  testPane: h('div', { class: 'tool-pane' }),
+  reqPane: h('div', { class: 'tool-pane' }),
   msgPane: h('div', { class: 'tool-pane' }, h('div', { class: 'msg-list', role: 'log' })),
   toolBody: h('div', { class: 'tool-body' }),
   toasts: h('div', { class: 'toast-host', 'aria-live': 'polite' }),
   main: h('div', { class: 'main' }),
+  save: h('button', { class: 'btn', id: 'save', hidden: true, onclick: () => saveAll() }),
   theme: h('button', { class: 'btn ghost icon-only', title: 'Switch between light and dark', 'aria-label': 'Switch between light and dark', onclick: () => toggleTheme() }),
-  fileInput: h('input', { type: 'file', id: 'import-files', multiple: true, hidden: true, accept: '.TcPOU,.TcGVL,.TcDUT,.TcIO,.st,.txt,.exp,.plcproj' }),
+  fileInput: h('input', { type: 'file', id: 'import-files', multiple: true, hidden: true, accept: '.TcPOU,.TcGVL,.TcDUT,.TcIO,.st,.txt,.exp,.plcproj,.sysml' }),
 }
 
 const speedSel = h('select', { id: 'speed', class: 'select', title: 'Simulation speed', 'aria-label': 'Simulation speed', onchange: (e: Event) => { speed = +(e.target as HTMLSelectElement).value } },
@@ -91,8 +110,9 @@ app.append(
     h('div', { class: 'spacer' }),
     h('div', { class: 'group' }, cycleSel, speedSel),
     h('div', { class: 'group actions' },
-      SANDBOX ? null : h('button', { class: 'btn', title: 'Copy a link to this project', onclick: () => shareProject() }, icon('share'), h('span', { class: 'txt' }, 'Share')),
-      h('button', { class: 'btn', title: 'Open TwinCAT files (.TcPOU, .TcGVL, .TcDUT, .TcIO) or .st files', onclick: () => el.fileInput.click() }, icon('upload'), h('span', { class: 'txt' }, 'Open')),
+      el.save,
+      SANDBOX ? null : h('button', { class: 'btn', id: 'share', title: 'Copy a link to this project', onclick: () => shareProject() }, icon('share'), h('span', { class: 'txt' }, 'Share')),
+      h('button', { class: 'btn', title: 'Open TwinCAT files (.TcPOU, .TcGVL, .TcDUT, .TcIO), .st files or a SysML v2 model (.sysml)', onclick: () => el.fileInput.click() }, icon('upload'), h('span', { class: 'txt' }, 'Open')),
       h('button', { class: 'btn', title: 'Save as TwinCAT files or as text', onclick: () => exportDialog() }, icon('download'), h('span', { class: 'txt' }, 'Export')),
       h('button', { class: 'btn ghost icon-only', title: 'What FirstScan can and cannot do', 'aria-label': 'About FirstScan', onclick: () => aboutDialog() }, icon('info')),
       el.theme)),
@@ -103,14 +123,28 @@ const splitter = h('div', { class: 'splitter', role: 'separator', 'aria-orientat
 const toolsCard = h('div', { class: 'card tools-card' }, el.toolTabs, el.toolBody)
 const scopeCard = h('div', { class: 'card scene-card scope-card', style: { flex: '0 0 42%' } })
 const colRight = h('div', { class: 'col-right' }, el.sceneCard, scopeCard, toolsCard)
-el.main.append(colLeft, splitter, colRight)
-el.toolBody.append(el.watchPane, el.scopePane, el.msgPane)
+const explorer = new Explorer({
+  idOf: f => idOf(f),
+  open: (id, pos, end) => { if (active !== id) openFile(id); else editor.focus(); if (pos !== undefined) editor.goto(pos, end) },
+  add: folder => newFileDialog(folder),
+  rename: name => renameDialog(name),
+  remove: name => { const f = ws?.file(name); if (f) deleteFile(f) },
+  close: () => closeFolder(),
+  level: id => { const i = fileIndex(id); let l = 0; for (const d of diags) if (d.file === i) l = Math.max(l, d.severity === 'error' ? 2 : 1); return l },
+})
+explorer.el.hidden = true
+const splitterEx = h('div', { class: 'splitter', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize the file list', hidden: true })
+el.main.append(explorer.el, splitterEx, colLeft, splitter, colRight)
+el.toolBody.append(el.watchPane, el.scopePane, el.testPane, el.reqPane, el.msgPane)
 
 // ───────── parts ─────────
 const editor = createEditor(el.editorHost, {
   onChange: (id, text) => onEdit(id, text),
   names: id => completionNames(id),
   members: (id, chain) => completionMembers(id, chain),
+  definition: (id, pos) => goToDefinition(id, pos),
+  uses: (id, pos) => { const at = nameAt(files[fileIndex(id)]?.text ?? '', pos); if (at && ws) explorer.search(at.name, true) },
+  hover: (id, pos) => hoverInfo(id, pos),
 })
 const scope = new Scope(el.scopePane, { onChange: () => { watch.syncScopeButtons(); persist() } })
 const watch = new Watch(el.watchPane, {
@@ -118,6 +152,9 @@ const watch = new Watch(el.watchPane, {
   toggleScope: sym => { if (scope.has(sym.path)) scope.remove(sym.path); else { scope.add(sym); if (scene) selectTool('scope') } persist() },
   onWrite: () => { /* values are read back on the next refresh */ },
 })
+
+const reqs = new Requirements(el.reqPane, line => { openFile(MODEL_ID); gotoLine(line) })
+reqs.onChecked = () => renderToolTabs()
 
 // ───────── small helpers ─────────
 function toast(text: string, ms = 2600) {
@@ -160,7 +197,9 @@ async function copyText(text: string, okMessage: string) {
   try { await navigator.clipboard.writeText(text); toast(okMessage); return true } catch { return false }
 }
 
-const fileIndex = (name: string) => files.findIndex(f => f.name === name)
+/** What a file goes by here. A library project may use the same names as the project itself. */
+const idOf = (f: ProjectFile) => (f.library ? `${f.library}.${f.name}` : f.name)
+const fileIndex = (id: string) => files.findIndex(f => idOf(f) === id)
 const activeFile = () => files[fileIndex(active)] ?? files[0]
 
 // ───────── theme ─────────
@@ -192,7 +231,8 @@ function toggleTheme() {
 // ───────── example menu ─────────
 function paintPicker() {
   clear(el.pickerBtn)
-  const ex = exampleId ? exampleById(exampleId) : null
+  const ex = exampleId ? exampleById(exampleId) ?? modelById(exampleId) : null
+  if (ws) { el.pickerBtn.append(icon('folder'), h('span', { class: 'label' }, ws.title), icon('down')); return }
   el.pickerBtn.append(icon('book'), h('span', { class: 'label' }, ex ? ex.title + (modified ? ' (edited)' : '') : 'My project'), icon('down'))
 }
 function toggleMenu(show?: boolean) {
@@ -200,19 +240,22 @@ function toggleMenu(show?: boolean) {
   el.menu.hidden = !open
   if (!open) return
   clear(el.menu)
+  if (!SANDBOX) el.menu.append(...folderMenu(), h('div', { class: 'menu-sep' }))
   el.menu.append(h('div', { class: 'menu-title' }, 'With a machine to control'))
   for (const ex of EXAMPLES.filter(e => e.scene)) el.menu.append(menuItem(ex))
   el.menu.append(h('div', { class: 'menu-sep' }), h('div', { class: 'menu-title' }, 'Code only'))
   for (const ex of EXAMPLES.filter(e => !e.scene)) el.menu.append(menuItem(ex))
-  if (!SANDBOX && import.meta.env.PROD && location.protocol !== 'file:') {
+  el.menu.append(h('div', { class: 'menu-sep' }), h('div', { class: 'menu-title' }, 'From a SysML v2 model'))
+  for (const ex of MODELS) el.menu.append(menuItem(ex))
+  if (!SANDBOX && import.meta.env.PROD && location.protocol !== 'file:' && !servedByIde()) {
     el.menu.append(h('div', { class: 'menu-sep' }),
       h('a', { class: 'menu-item', role: 'menuitem', href: 'gateway/' }, h('b', null, 'FirstScan Gateway'), h('span', null, 'The control-room side: live tags, trends and alarms')))
   }
   ;(el.menu.querySelector('.current') as HTMLElement | null ?? el.menu.querySelector('button'))?.focus()
 }
-function menuItem(ex: Example) {
+function menuItem(ex: Pick<Example, 'id' | 'title' | 'blurb'>) {
   return h('button', {
-    class: 'menu-item' + (ex.id === exampleId ? ' current' : ''), role: 'menuitem',
+    class: 'menu-item' + (ex.id === exampleId && !ws ? ' current' : ''), role: 'menuitem',
     onclick: () => {
       toggleMenu(false)
       const go = () => loadExample(ex.id, true)
@@ -225,12 +268,22 @@ document.addEventListener('mousedown', e => { if (!el.menu.hidden && !(e.target 
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !el.menu.hidden) { toggleMenu(false); el.pickerBtn.focus() } })
 
 // ───────── project loading ─────────
-function setProject(p: { files: ProjectFile[]; example: string | null; scene: SceneDef<any> | null; scope: string[]; active?: string; cycleMs?: number; modified: boolean }, autorun: boolean) {
-  for (const f of files) editor.forget(f.name)
-  files = p.files.map(f => ({ ...f }))
+function setProject(p: { files: ProjectFile[]; example: string | null; scene: SceneDef<any> | null; scope: string[]; active?: string; cycleMs?: number; modified: boolean; workspace?: Workspace; sysml?: string }, autorun: boolean) {
+  for (const f of files) editor.forget(idOf(f))
+  if (ws && ws !== p.workspace) ws.keepDrafts()
+  ws = p.workspace ?? null
+  saveProblems.clear()
+  lastTests = null
+  // a folder's files are shared with its workspace, which has to see the edits
+  files = ws ? ws.files : p.files.map(f => ({ ...f }))
+  editor.forget(MODEL_ID)
+  reqs.forget()
+  source = p.sysml === undefined ? null : { text: p.sysml, result: translateSysml(p.sysml) }
+  // a model that does not translate right now keeps the files of the last one that did
+  if (source?.result.ok) files = translated(source.result)
   exampleId = p.example
   modified = p.modified
-  active = p.active && fileIndex(p.active) >= 0 ? p.active : files[0].name
+  active = source && (!p.active || fileIndex(p.active) < 0) ? MODEL_ID : p.active && fileIndex(p.active) >= 0 ? p.active : files[0] ? idOf(files[0]) : ''
   cycleMs = p.cycleMs ?? 10
   cycleSel.value = String(cycleMs)
   if (![...cycleSel.options].some(o => o.value === String(cycleMs))) { cycleMs = 10; cycleSel.value = '10' }
@@ -240,6 +293,7 @@ function setProject(p: { files: ProjectFile[]; example: string | null; scene: Sc
   mountScene(p.scene)
   scope.removeAll()
   scope.clearData()
+  paintWorkspace()
   openFile(active)
   compile('load')
   if (plc) for (const path of p.scope) { const s = (plc as Plc).lookup(path); if (s) scope.add(s) }
@@ -247,20 +301,27 @@ function setProject(p: { files: ProjectFile[]; example: string | null; scene: Sc
   paintPicker()
   renderMessages()
   // a project with unit tests reports its results as messages
-  selectTool(plc && readTests(plc) ? 'messages' : 'watch')
+  selectTool(source ? 'reqs' : plc && readTests(plc) ? 'messages' : 'watch')
   setRunning(autorun && !!plc)
   persist()
 }
 
+const translated = (r: SysmlResult) => r.files.map(f => ({ ...f, readOnly: true }))
 function loadExample(id: string, autorun: boolean) {
-  const ex = exampleById(id) ?? exampleById(DEFAULT_EXAMPLE)!
-  setProject({ files: exampleFiles(ex), example: ex.id, scene: ex.scene ?? null, scope: ex.scope, modified: false }, autorun)
+  const model = modelById(id), ex = model ?? exampleById(id) ?? exampleById(DEFAULT_EXAMPLE)!
+  if (model) setProject({ files: [], example: id, scene: null, scope: model.scope, modified: false, sysml: model.text }, autorun)
+  else if ('files' in ex) setProject({ files: exampleFiles(ex), example: ex.id, scene: ex.scene ?? null, scope: ex.scope, modified: false }, autorun)
   // each example has its own address, so it can be linked to
   try { history.replaceState(null, '', location.pathname + location.search + '#' + ex.id) } catch { /* not allowed in some frames */ }
 }
 
 function persist() {
-  const p: SavedProject = { v: 1, files, active, example: exampleId, scene: scene?.id ?? null, cycleMs, scope: scope.paths(), modified }
+  if (ws) {
+    ws.keepDrafts()
+    pref('ws.' + ws.disk.id + ':' + ws.project, JSON.stringify({ tabs: openTabs, active, cycleMs, scope: scope.paths() }))
+    return
+  }
+  const p: SavedProject = { v: 1, files, active, example: exampleId, scene: scene?.id ?? null, cycleMs, scope: scope.paths(), modified, sysml: source?.text }
   saveLocal(p)
 }
 let persistTimer = 0
@@ -350,20 +411,50 @@ function bindIo() {
 
 // ───────── compiling ─────────
 let compileTimer = 0
+let compileTook = 0
+const newPlc = () => new Plc(files.map(f => ({ name: f.name + '.st', text: f.text, library: f.library })), { cycleMs, namespace: ws?.namespace, projectName: ws?.title })
 function onEdit(id: string, text: string) {
+  if (id === MODEL_ID && source) {
+    if (source.text === text) return
+    source.text = text
+    if (!modified) { modified = true; paintPicker() }
+    clearTimeout(compileTimer)
+    compileTimer = window.setTimeout(() => compile('edit'), 320)
+    persistSoon()
+    return
+  }
   const f = files[fileIndex(id)]
   if (!f || f.text === text) return
   f.text = text
-  if (!modified) { modified = true; paintPicker() }
+  if (ws) { saveProblems.delete(id); paintNote(); paintSave(); if (ws.dirty(f.name) !== shownDirty.has(id)) renderTabs() }
+  else if (!modified) { modified = true; paintPicker() }
   clearTimeout(compileTimer)
-  compileTimer = window.setTimeout(() => compile('edit'), 320)
+  // a big project takes longer to compile: wait for a longer pause in the typing
+  compileTimer = window.setTimeout(() => compile('edit'), Math.min(2000, Math.max(320, compileTook * 4)))
   editor.setInline(null)
   persistSoon()
 }
 
 function compile(reason: 'load' | 'edit') {
-  const next = new Plc(files.map(f => ({ name: f.name + '.st', text: f.text })), { cycleMs })
-  diags = next.diags
+  const t0 = performance.now()
+  let notes: Diagnostic[] = []
+  if (source) {
+    if (reason === 'edit') source.result = translateSysml(source.text)
+    notes = modelDiagnostics(source.text, source.result)
+    if (source.result.ok) files = translated(source.result)
+    else {
+      // the PLC keeps running what the last good model gave
+      diags = notes
+      compileOk = false
+      if (!plc) watch.setPlc(null, 'The variables appear here once the model has no errors.')
+      renderProblems(); renderTabs(); renderToolTabs(); paintDiagnostics(); paintStatus()
+      if (tool === 'reqs') showReqs()
+      return
+    }
+  }
+  const next = newPlc()
+  compileTook = performance.now() - t0
+  diags = [...notes, ...next.diags]
   compileOk = next.ok
   const hasEntry = next.entry.length > 0
   if (next.ok && !hasEntry) {
@@ -384,7 +475,7 @@ function compile(reason: 'load' | 'edit') {
       scope.clearData()
       if (afterFault) say('sys', 'The code was changed after a fault: the PLC starts again from its start values.')
     }
-    plcTexts = new Map(files.map(f => [f.name, f.text]))
+    plcTexts = new Map(files.map(f => [idOf(f), f.text]))
     logSeen = plc.log.length
     bindIo()
     watch.setPlc(plc)
@@ -395,8 +486,10 @@ function compile(reason: 'load' | 'edit') {
   }
   renderProblems()
   renderTabs()
+  renderToolTabs()
   paintDiagnostics()
   paintStatus()
+  if (tool === 'reqs') showReqs()
 }
 
 function paintDiagnostics() {
@@ -459,8 +552,8 @@ function onFault() {
   const fileName = files[f.file]?.name ?? ''
   say('error', `The PLC stopped${fileName ? ` in ${fileName}, line ${f.line}` : ''}: ${f.msg}`)
   if (f.file >= 0 && files[f.file]) {
-    if (active !== files[f.file].name) openFile(files[f.file].name)
-    if (plcTexts.get(files[f.file].name) === files[f.file].text) { editor.setFault(f.pos); editor.goto(f.pos) }
+    if (active !== idOf(files[f.file])) openFile(idOf(files[f.file]))
+    if (plcTexts.get(idOf(files[f.file])) === files[f.file].text) { editor.setFault(f.pos); editor.goto(f.pos) }
   }
   renderProblems()
   paintStatus()
@@ -488,40 +581,91 @@ function paintCount() {
 }
 
 // ───────── tabs and files ─────────
-function openFile(name: string) {
-  const f = files[fileIndex(name)]
-  if (!f) return
-  active = f.name
-  editor.open(f.name, f.text, !!f.readOnly)
-  el.note.hidden = !f.readOnly
-  if (f.readOnly) { clear(el.note); el.note.append(icon('lock'), 'This list is wired to the machine, so it cannot be edited. Use its names in your code.') }
+function openFile(id: string) {
+  if (id === MODEL_ID && source) { active = id; editor.open(id, source.text, false); paintNote(); renderTabs(); paintDiagnostics(); return }
+  const f = files[fileIndex(id)]
+  if (!f) { active = ''; editor.open('', '', true); paintNote(); renderTabs(); return }
+  active = id
+  if (ws && !openTabs.includes(id)) openTabs.push(id)
+  editor.open(id, f.text, !!f.readOnly || !!f.library)
+  paintNote()
   renderTabs()
   paintDiagnostics()
   paintInline(true)
-  if (plc?.fault && files[plc.fault.file]?.name === f.name && plcTexts.get(f.name) === f.text) editor.setFault(plc.fault.pos)
+  if (plc?.fault && files[plc.fault.file] === f && plcTexts.get(id) === f.text) editor.setFault(plc.fault.pos)
 }
 
+/** The strip above the code: why it cannot be edited or was not saved, and what to do about it. */
+function paintNote() {
+  const f = files[fileIndex(active)]
+  clear(el.note)
+  el.note.className = 'editor-note'
+  const show = (kind: string, ico: Parameters<typeof icon>[0], text: string, ...buttons: HTMLElement[]) => { if (kind) el.note.classList.add(kind); el.note.append(icon(ico), h('span', { class: 'text' }, text), ...buttons); el.note.hidden = false }
+  el.note.hidden = true
+  if (!f) return
+  const unit = f.library ? undefined : ws?.units.get(f.name), problem = saveProblems.get(active)
+  if (ws && unit?.conflict) {
+    const w = ws, now = unit.conflict.now
+    if (now) show('bad', 'warn', 'This file was changed on disk while you were editing it.',
+      h('button', { class: 'btn small', onclick: () => { w.settle(f.name, 'mine'); afterSettle(f) } }, 'Keep mine'),
+      h('button', { class: 'btn small', onclick: () => confirmDialog(`Load ${f.name} from disk?`, 'The edits you made here and did not save are lost.', 'Load from disk', () => { w.settle(f.name, 'disk'); afterSettle(f) }) }, 'Load the one on disk'))
+    else show('bad', 'warn', 'This file was deleted on disk while you were editing it.',
+      h('button', { class: 'btn small', onclick: () => w.restore(f.name).then(() => afterSettle(f), e => toast((e as Error).message, 6000)) }, 'Write it again'),
+      h('button', { class: 'btn small', onclick: () => { w.remove(f.name).then(() => dropped(f)) } }, 'Let it go'))
+  } else if (problem) show('bad', 'warn', `Not saved. ${problem.msg}.`, h('button', { class: 'btn small', onclick: () => gotoLine(problem.line) }, `Show line ${problem.line}`))
+  else if (unit?.disk.locked) show('', 'lock', unit.disk.locked)
+  else if (f.library) show('', 'lock', `Part of the library ${f.library}, so it is read-only here. Open that project to change it.`)
+  else if (source) show('', 'lock', 'Made from the model, so it changes when the model does.', h('button', { class: 'btn small', onclick: () => openFile(MODEL_ID) }, 'Open the model'))
+  else if (f.readOnly) show('', 'lock', ws ? 'FirstScan made this from the TwinCAT project, so it cannot be edited here.' : 'This list is wired to the machine, so it cannot be edited. Use its names in your code.')
+}
+function gotoLine(line: number) {
+  const doc = editor.view.state.doc
+  const l = doc.line(Math.max(1, Math.min(line, doc.lines)))
+  editor.goto(l.from, l.to)
+}
+
+let shownDirty = new Set<string>()
 function renderTabs() {
   clear(el.tabs)
-  files.forEach((f, i) => {
+  shownDirty = new Set(ws ? ws.dirtyNames() : [])
+  openTabs = openTabs.filter(id => fileIndex(id) >= 0)
+  const shown = ws ? openTabs.map(id => files[fileIndex(id)]) : files
+  if (source) el.tabs.append(h('button', { class: 'tab' + (active === MODEL_ID ? ' active' : ''), role: 'tab', 'aria-selected': String(active === MODEL_ID), title: 'The SysML v2 model. The other files are made from it', onclick: () => { if (active !== MODEL_ID) openFile(MODEL_ID) } },
+    h('span', null, MODEL_ID), !source.result.ok ? h('span', { class: 'dot', title: 'The model has errors' }) : null))
+  for (const f of shown) {
+    const id = idOf(f), i = files.indexOf(f)
     const errs = diags.filter(d => d.file === i)
+    const locked = !!f.readOnly || !!f.library
     const dot = errs.some(d => d.severity === 'error') ? h('span', { class: 'dot', title: 'This file has errors' }) : errs.length ? h('span', { class: 'dot warn', title: 'This file has warnings' }) : null
+    const unsaved = !f.library && shownDirty.has(f.name) ? h('span', { class: 'unsaved', title: 'Not saved yet' }) : null
+    const cross = ws
+      ? h('span', { class: 'x', role: 'button', tabindex: 0, title: 'Close this tab', 'aria-label': `Close the tab ${f.name}`, onclick: (e: Event) => { e.stopPropagation(); closeTab(id) } }, icon('close'))
+      : !f.readOnly && files.filter(x => !x.readOnly).length > 1 && id === active
+        ? h('span', { class: 'x', role: 'button', tabindex: 0, title: `Delete ${f.name}`, 'aria-label': `Delete ${f.name}`, onclick: (e: Event) => { e.stopPropagation(); deleteFile(f) } }, icon('close')) : null
     const tab = h('button', {
-      class: 'tab' + (f.name === active ? ' active' : ''), role: 'tab', 'aria-selected': String(f.name === active),
-      title: f.readOnly ? `${f.name} (read-only)` : `${f.name}. Double-click to rename`,
-      onclick: () => { if (f.name !== active) openFile(f.name) },
-      ondblclick: () => { if (!f.readOnly) renameFile(f, tab) },
-    }, f.readOnly ? icon('lock') : null, h('span', null, f.name), dot,
-      !f.readOnly && files.filter(x => !x.readOnly).length > 1 && f.name === active
-        ? h('span', { class: 'x', role: 'button', tabindex: 0, title: `Delete ${f.name}`, 'aria-label': `Delete ${f.name}`, onclick: (e: Event) => { e.stopPropagation(); deleteFile(f) } }, icon('close')) : null)
+      class: 'tab' + (id === active ? ' active' : ''), role: 'tab', 'aria-selected': String(id === active),
+      title: locked ? `${id} (read-only)` : ws ? f.path ?? f.name : `${f.name}. Double-click to rename`,
+      onclick: () => { if (id !== active) openFile(id) },
+      ondblclick: () => { if (!locked) { if (ws) renameDialog(f.name); else renameFile(f, tab) } },
+      onauxclick: (e: MouseEvent) => { if (ws && e.button === 1) { e.preventDefault(); closeTab(id) } },
+    }, locked ? icon('lock') : null, h('span', null, f.name), dot, unsaved, cross)
     el.tabs.append(tab)
-  })
-  el.tabs.append(h('button', { class: 'btn ghost icon-only small tab-add', title: 'Add a file', 'aria-label': 'Add a file', onclick: () => newFileDialog() }, icon('plus')))
+    if (id === active) requestAnimationFrame(() => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  }
+  if (!source) el.tabs.append(h('button', { class: 'btn ghost icon-only small tab-add', title: 'Add a file', 'aria-label': 'Add a file', onclick: () => newFileDialog() }, icon('plus')))
+  if (ws) explorer.show(ws, active)
+}
+function closeTab(id: string) {
+  const i = openTabs.indexOf(id)
+  openTabs = openTabs.filter(x => x !== id)
+  if (id === active) openFile(openTabs[Math.max(0, i - 1)] ?? '')
+  else renderTabs()
+  persistSoon()
 }
 
 const validName = (name: string, except?: ProjectFile): string | null => {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return 'Use letters, digits and _ only, and start with a letter.'
-  if (files.some(f => f !== except && f.name.toLowerCase() === name.toLowerCase())) return `There is already a file called ${name}.`
+  if (files.some(f => f !== except && !f.library && f.name.toLowerCase() === name.toLowerCase())) return `There is already a file called ${name}.`
   return null
 }
 
@@ -553,6 +697,13 @@ function renameFile(f: ProjectFile, tab: HTMLElement) {
 }
 
 function deleteFile(f: ProjectFile) {
+  if (ws) {
+    const w = ws
+    confirmDialog(`Delete ${f.name}?`, `${f.path} is deleted from your disk and taken out of the project. This cannot be undone here.`, 'Delete the file', () => {
+      w.remove(f.name).then(() => { dropped(f); toast(`${f.name} was deleted`) }, e => { toast((e as Error).message, 6000); paintNote() })
+    })
+    return
+  }
   confirmDialog(`Delete ${f.name}?`, 'The file and its code are removed from this project.', 'Delete', () => {
     const i = fileIndex(f.name)
     files.splice(i, 1)
@@ -573,7 +724,7 @@ const TEMPLATES: { id: string; title: string; hint: string; name: string; make: 
   { id: 'struct', title: 'Struct', hint: 'A group of values', name: 'ST_New', make: n => `TYPE ${n} :\nSTRUCT\n    fValue : REAL;\n    bValid : BOOL;\nEND_STRUCT\nEND_TYPE\n` },
   { id: 'enum', title: 'Enum', hint: 'Named states', name: 'E_New', make: n => `TYPE ${n} :\n(\n    Idle,\n    Running,\n    Done\n);\nEND_TYPE\n` },
 ]
-function newFileDialog() {
+function newFileDialog(folder?: string) {
   openDialog(close => {
     let sel = TEMPLATES[0]
     const nameInput = h('input', { class: 'text-input', id: 'new-name', value: sel.name, spellcheck: false })
@@ -588,6 +739,14 @@ function newFileDialog() {
       const name = nameInput.value.trim()
       const e = validName(name)
       if (e) { err.textContent = e; return }
+      if (ws) {
+        const w = ws
+        w.create(name, sel.make(name), folder).then(() => {
+          files = w.files
+          close(); openFile(name); compile('edit'); persist(); editor.focus()
+        }, x => { err.textContent = x instanceof ChangedOnDisk ? `There is already a file ${x.path} on disk that is not part of the project.` : (x as Error).message })
+        return
+      }
       files.push({ name, text: sel.make(name) })
       modified = true
       close()
@@ -599,7 +758,7 @@ function newFileDialog() {
     }
     nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') create() })
     return h('div', null,
-      h('h2', null, 'Add a file'),
+      h('h2', null, folder ? `Add a file in ${folder}` : 'Add a file'),
       h('label', { class: 'block' }, 'What kind?'), grid,
       h('label', { class: 'block', for: 'new-name' }, 'Name'), nameInput, err,
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn primary', onclick: create }, 'Add file')))
@@ -623,15 +782,15 @@ function renderProblems() {
     el.problems.append(h('div', { class: 'fault', role: 'alert' },
       h('b', null, `PLC STOPPED${fileName ? ` · ${fileName}, line ${fault.line}` : ''}`), fault.msg,
       h('div', { class: 'actions' },
-        fileName ? h('button', { class: 'btn small', onclick: () => { openFile(fileName); editor.goto(fault.pos) } }, 'Show the line') : null,
+        fileName ? h('button', { class: 'btn small', onclick: () => { openFile(idOf(files[fault.file])); editor.goto(fault.pos) } }, 'Show the line') : null,
         h('button', { class: 'btn small', onclick: () => { resetPlc(false); setRunning(true) } }, 'Reset and run again'))))
   }
   if (diags.length) {
     const list = h('div', { class: 'problems-list' })
     for (const d of diags.slice(0, 200)) {
       const f = files[d.file]
-      list.append(h('button', { class: 'problem ' + d.severity, onclick: () => { if (f) { if (active !== f.name) openFile(f.name); editor.goto(d.pos, d.end) } } },
-        icon(d.severity === 'error' ? 'error' : 'warn'), h('span', null, d.msg), h('span', { class: 'where' }, `${f?.name ?? ''}:${d.line}`)))
+      list.append(h('button', { class: 'problem ' + d.severity, onclick: () => { if (d.file < 0) { if (active !== MODEL_ID) openFile(MODEL_ID); editor.goto(d.pos, d.end) } else if (f) { if (active !== idOf(f)) openFile(idOf(f)); editor.goto(d.pos, d.end) } } },
+        icon(d.severity === 'error' ? 'error' : 'warn'), h('span', null, d.msg), h('span', { class: 'where' }, `${d.file < 0 ? MODEL_ID : f?.name ?? ''}:${d.line}`)))
     }
     if (diags.length > 200) list.append(h('div', { class: 'empty' }, `…and ${diags.length - 200} more.`))
     el.problems.append(list)
@@ -641,19 +800,24 @@ function renderProblems() {
 // ───────── tools: watch, scope, messages ─────────
 function renderToolTabs() {
   clear(el.toolTabs)
-  const tabs: [typeof tool, string][] = scene ? [['watch', 'Watch'], ['scope', 'Scope'], ['messages', 'Messages']] : [['watch', 'Watch'], ['messages', 'Messages']]
+  const tabs: [typeof tool, string][] = [...(source ? [['reqs', 'Requirements'] as [typeof tool, string]] : []), ['watch', 'Watch'], ...(scene ? [['scope', 'Scope'] as [typeof tool, string]] : []), ...(hasTests() ? [['tests', 'Tests'] as [typeof tool, string]] : []), ['messages', 'Messages']]
   for (const [id, label] of tabs) {
     el.toolTabs.append(h('button', { class: 'tool-tab' + (tool === id ? ' active' : ''), role: 'tab', 'aria-selected': String(tool === id), onclick: () => selectTool(id) },
-      label, id === 'messages' && unseenErrors ? h('span', { class: 'badge' }, String(unseenErrors)) : null))
+      label, id === 'reqs' && source && reqs.broken(source.text) ? h('span', { class: 'badge' }, String(reqs.broken(source.text))) : null, id === 'tests' && lastTests && (lastTests.run.failed || lastTests.run.unfinished) ? h('span', { class: 'badge' }, String(lastTests.run.failed + lastTests.run.unfinished)) : null, id === 'messages' && unseenErrors ? h('span', { class: 'badge' }, String(unseenErrors)) : null))
   }
   if (!scene) el.toolTabs.prepend()
 }
+function showReqs() { if (source) reqs.render(source.text, source.result, plc) }
 function selectTool(id: typeof tool) {
-  if (id === 'scope' && !scene) id = 'watch'
+  if ((id === 'reqs' && !source) || (id === 'scope' && !scene) || (id === 'tests' && !hasTests())) id = 'watch'
   tool = id
   if (id === 'messages') { unseenErrors = 0; renderMessages() }
   el.watchPane.hidden = id !== 'watch'
   el.msgPane.hidden = id !== 'messages'
+  el.testPane.hidden = id !== 'tests'
+  el.reqPane.hidden = id !== 'reqs'
+  if (id === 'reqs') showReqs()
+  if (id === 'tests') renderTests()
   if (scene) el.scopePane.hidden = id !== 'scope'
   scope.markDirty()
   renderToolTabs()
@@ -688,12 +852,12 @@ function drainLog() {
 let inlineKey = ''
 function paintInline(force = false) {
   const p = plc
-  const f = activeFile()
-  if (!p || !f || plcTexts.get(f.name) !== f.text || p.cycle === 0) {
+  const f = active === MODEL_ID ? undefined : activeFile()
+  if (!p || !f || plcTexts.get(idOf(f)) !== f.text || p.cycle === 0) {
     if (inlineKey !== '') { inlineKey = ''; editor.setInline(null) }
     return
   }
-  const idx = fileIndex(f.name)
+  const idx = files.indexOf(f)
   const vp = editor.view.viewport
   const out: InlineValue[] = []
   const seen = new Set<string>()
@@ -748,25 +912,27 @@ function completionNames(fileId: string): NameInfo[] {
   return out
 }
 
-function completionMembers(fileId: string, chain: string): NameInfo[] {
+const pouMembers = (pou: PouInfo, outside: boolean): NameInfo[] => [
+  ...pou.allVars.filter(v => !v.hidden && (!outside || v.section !== 'var_temp')).map(v => ({ label: v.raw, type: 'variable', detail: typeName(v.type), info: v.decl.comment })),
+  ...[...pou.methods.values()].map(m => ({ label: m.raw, type: 'method', detail: m.retType.k === 'void' ? '' : typeName(m.retType) })),
+  ...[...pou.props.values()].map(pr => ({ label: pr.raw, type: 'property', detail: typeName(pr.type) })),
+]
+const membersOf = (t: Type): NameInfo[] => {
+  if (t.k === 'struct') return t.fields.map(f => ({ label: f.raw, type: 'variable', detail: typeName(f.type), info: f.decl.comment }))
+  if (t.k === 'fb') return pouMembers(t.pou, true)
+  if (t.k === 'itf') return [...[...t.info.methods.values()].map(m => ({ label: m.raw, type: 'method' })), ...[...t.info.props.values()].map(pr => ({ label: pr.raw, type: 'property' }))]
+  return []
+}
+
+/** What `chain` stands for in a file: a type, or a list of names of its own (a program, an enum, a list of global variables). */
+function typeOfChain(fileId: string, chain: string): { type: Type | null; list?: NameInfo[]; owner?: string } {
   const p = plc
-  if (!p?.ok) return []
+  if (!p?.ok) return { type: null }
   const c = p.c
   const idx = fileIndex(fileId) + c.systemFiles
   const parts = chain.replace(/\[[^\]]*\]/g, '[]').replace(/\^/g, '').split('.')
   const first = parts[0].replace(/\[\]/g, '').toLowerCase()
   const strip = (t: Type, part: string): Type => { let depth = (part.match(/\[\]/g) ?? []).length; while (depth-- > 0 && t.k === 'array') t = t.elem; while (t.k === 'pointer' || t.k === 'ref') t = t.to; return t }
-  const pouMembers = (pou: PouInfo, outside: boolean): NameInfo[] => [
-    ...pou.allVars.filter(v => !v.hidden && (!outside || v.section !== 'var_temp')).map(v => ({ label: v.raw, type: 'variable', detail: typeName(v.type), info: v.decl.comment })),
-    ...[...pou.methods.values()].map(m => ({ label: m.raw, type: 'method', detail: m.retType.k === 'void' ? '' : typeName(m.retType) })),
-    ...[...pou.props.values()].map(pr => ({ label: pr.raw, type: 'property', detail: typeName(pr.type) })),
-  ]
-  const membersOf = (t: Type): NameInfo[] => {
-    if (t.k === 'struct') return t.fields.map(f => ({ label: f.raw, type: 'variable', detail: typeName(f.type), info: f.decl.comment }))
-    if (t.k === 'fb') return pouMembers(t.pou, true)
-    if (t.k === 'itf') return [...[...t.info.methods.values()].map(m => ({ label: m.raw, type: 'method' })), ...[...t.info.props.values()].map(pr => ({ label: pr.raw, type: 'property' }))]
-    return []
-  }
   let t: Type | null = null
   // start: a local variable, a global, or something with a name of its own
   for (const pou of [...c.pous.values(), ...c.funcs.values()]) {
@@ -777,30 +943,154 @@ function completionMembers(fileId: string, chain: string): NameInfo[] {
   if (!t) for (const g of c.gvls) { const v = g.byName.get(first); if (v) { t = v.type; break } }
   if (!t) {
     const g = c.gvlByName.get(first)
-    if (g && parts.length === 1) return g.vars.map(v => ({ label: v.raw, type: 'variable', detail: typeName(v.type), info: v.decl.comment }))
+    if (g && parts.length === 1) return { type: null, owner: g.raw, list: g.vars.map(v => ({ label: v.raw, type: 'variable', detail: typeName(v.type), info: v.decl.comment })) }
     const pou = c.pous.get(first)
-    if (pou && pou.kind === 'program') { if (parts.length === 1) return pouMembers(pou, true); t = pou.type }
+    if (pou && pou.kind === 'program') { if (parts.length === 1) return { type: pou.type }; t = pou.type }
     const ty = c.types.get(first)
-    if (ty?.k === 'enum' && parts.length === 1) return [...ty.members.values()].map(m => ({ label: m.raw, type: 'enum', detail: String(m.value), info: m.comment }))
+    if (ty?.k === 'enum' && parts.length === 1) return { type: null, owner: ty.raw, list: [...ty.members.values()].map(m => ({ label: m.raw, type: 'enum', detail: String(m.value), info: m.comment })) }
     if (g && parts.length > 1) { const v = g.byName.get(parts[1].replace(/\[\]/g, '').toLowerCase()); if (v) { t = v.type; parts.splice(0, 1) } }
     if (first === 'this' || first === 'super') { const own = [...c.pous.values()].find(x => x.file === idx && x.kind === 'fb'); if (own) t = own.type }
   }
-  if (!t) return []
+  if (!t) return { type: null }
   t = strip(t, parts[0])
   for (let i = 1; i < parts.length; i++) {
     const name = parts[i].replace(/\[\]/g, '').toLowerCase()
     let next: Type | null = null
     if (t.k === 'struct') next = t.byName.get(name)?.type ?? null
     else if (t.k === 'fb') next = t.pou.byName.get(name)?.type ?? t.pou.props.get(name)?.type ?? null
-    if (!next) return []
+    if (!next) return { type: null }
     t = strip(next, parts[i])
   }
-  return membersOf(t)
+  return { type: t }
+}
+
+function completionMembers(fileId: string, chain: string): NameInfo[] {
+  const r = typeOfChain(fileId, chain)
+  return r.list ?? (r.type ? membersOf(r.type) : [])
+}
+
+// ───────── finding declarations ─────────
+/** The types whose members `chain` has, most derived first; without a chain, those of the file's own function block. */
+function ownersOf(fileId: string, chain: string): string[] {
+  const c = plc?.ok ? plc.c : null
+  if (!c) return []
+  const up = (pou: PouInfo | undefined) => { const out: string[] = []; for (let x = pou; x && out.length < 40; x = x.base) out.push(x.raw); return out }
+  if (!chain) { const idx = fileIndex(fileId) + c.systemFiles; return up([...c.pous.values()].find(x => x.file === idx)) }
+  const r = typeOfChain(fileId, chain)
+  if (r.owner) return [r.owner]
+  const t = r.type
+  if (t?.k === 'fb') return up(t.pou)
+  if (t?.k === 'itf') { const out: string[] = []; const add = (i: typeof t.info) => { if (!out.includes(i.raw)) { out.push(i.raw); i.bases.forEach(add) } }; add(t.info); return out }
+  return t?.k === 'struct' || t?.k === 'enum' ? [t.raw] : []
+}
+const sources = () => files.map(f => ({ id: idOf(f), name: f.name, text: f.text }))
+function goToDefinition(id: string, pos: number) {
+  const at = nameAt(files[fileIndex(id)]?.text ?? '', pos)
+  if (!at) return
+  const d = definitionAt(sources(), id, pos, chain => ownersOf(id, chain))
+  if (!d) { toast(`${at.name} is not declared in this project`); return }
+  if (d.file !== active) openFile(d.file)
+  editor.goto(d.symbol.pos, d.symbol.end)
+}
+function hoverInfo(id: string, pos: number) {
+  const text = files[fileIndex(id)]?.text ?? '', at = nameAt(text, pos)
+  // not in a comment or a string: names there are only words
+  const line = text.slice(text.lastIndexOf('\n', pos - 1) + 1, pos)
+  if (!at || /\/\//.test(line) || (line.match(/'/g)?.length ?? 0) % 2) return null
+  const d = definitionAt(sources(), id, pos, chain => ownersOf(id, chain))
+  if (!d || (d.file === id && d.symbol.pos === at.from)) return null
+  const src = files[fileIndex(d.file)].text, from = src.lastIndexOf('\n', d.symbol.pos - 1) + 1, to = src.indexOf('\n', d.symbol.pos)
+  return { from: at.from, to: at.to, code: src.slice(from, to < 0 ? undefined : to).trim().slice(0, 200), where: `${d.symbol.kind[0].toUpperCase()}${d.symbol.kind.slice(1)} in ${d.file}, line ${d.symbol.line}` }
+}
+/** Type to find a file, function block, method or type, and go there. */
+function quickOpen() {
+  const all: { label: string; sub: string; go: () => void }[] = []
+  for (const f of files) {
+    const id = idOf(f)
+    const go = (pos: number, end: number) => () => { if (id !== active) openFile(id); editor.goto(pos, end) }
+    const list = symbolsIn(f.text).filter(x => !/^(variable|field|enum value)$/.test(x.kind))
+    if (!list.some(x => x.name.toLowerCase() === f.name.toLowerCase())) all.push({ label: f.name, sub: f.library ?? 'File', go: () => { openFile(id); editor.focus() } })
+    for (const x of list) all.push({ label: x.owner ? `${x.owner}.${x.name}` : x.name, sub: f.library ? `${x.kind}, ${f.library}` : x.kind, go: go(x.pos, x.end) })
+  }
+  openDialog(close => {
+    const input = h('input', { class: 'text-input', id: 'quick-open', placeholder: 'Name of a file, function block, method or type', 'aria-label': 'Find by name', spellcheck: false })
+    const list = h('div', { class: 'quick-list', role: 'listbox' })
+    let hits = all, at = 0
+    const pick = (x?: (typeof all)[number]) => { if (x) { close(); x.go() } }
+    const paint = () => {
+      clear(list)
+      hits.slice(0, 60).forEach((x, i) => list.append(h('button', { class: 'quick' + (i === at ? ' sel' : ''), role: 'option', 'aria-selected': String(i === at), onclick: () => pick(x) }, h('b', null, x.label), h('span', null, x.sub))))
+      if (!hits.length) list.append(h('div', { class: 'empty' }, 'Nothing has that name.'))
+      list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
+    }
+    const score = (label: string, q: string) => { const l = label.toLowerCase(), last = l.split('.').pop()!; return last === q ? 0 : last.startsWith(q) ? 1 : l.startsWith(q) ? 2 : l.includes(q) ? 3 : 9 }
+    input.addEventListener('input', () => { const q = input.value.trim().toLowerCase(); at = 0; hits = q ? all.map(x => ({ x, n: score(x.label, q) })).filter(x => x.n < 9).sort((a, b) => a.n - b.n || a.x.label.length - b.x.label.length).map(x => x.x) : all; paint() })
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = Math.max(0, Math.min(Math.min(hits.length, 60) - 1, at + (e.key === 'ArrowDown' ? 1 : -1))); paint() }
+      else if (e.key === 'Enter') { e.preventDefault(); pick(hits[at]) }
+    })
+    paint()
+    return h('div', null, h('h2', null, 'Go to'), input, list)
+  })
+}
+
+// ───────── tests ─────────
+let lastTests: { run: TestRun; texts: string; ms: number; fault: string } | null = null
+const hasTests = () => !!plc?.ok && (hasRealTcUnit(plc) || !!readTests(plc))
+const allText = () => files.map(f => f.text).join('\0')
+function renderTests(busy = false) {
+  clear(el.testPane)
+  const r = lastTests?.run
+  const passed = r ? r.suites.flatMap(x => x.tests).filter(t => t.finished && !t.failed).length : 0
+  el.testPane.append(h('div', { class: 'test-head' },
+    h('button', { class: 'btn small', id: 'run-tests', disabled: busy || !compileOk, onclick: () => testNow() }, icon('play'), busy ? 'Running…' : 'Run all tests'),
+    r && !busy ? h('span', { class: 'test-sum ' + (r.failed || r.unfinished || r.incomplete || lastTests!.fault ? 'bad' : 'ok') }, `${passed} of ${r.tests} passed${r.failed ? `, ${r.failed} failed` : ''}${r.unfinished ? `, ${r.unfinished} did not finish` : ''}`) : null,
+    r && !busy ? h('span', { class: 'note' }, lastTests!.texts !== allText() ? 'The code was changed since' : `${(lastTests!.ms / 1000).toFixed(2)} s of PLC time`) : null))
+  const list = h('div', { class: 'test-list' })
+  el.testPane.append(list)
+  if (!r) { list.append(h('div', { class: 'empty' }, 'The tests run on a PLC of their own, from its start values. The one you are watching is not touched.')); return }
+  for (const x of [lastTests!.fault, r.incomplete]) if (x) list.append(h('div', { class: 'test-stop' }, x))
+  for (const suite of r.suites) {
+    list.append(h('div', { class: 'test-suite' }, suite.name))
+    for (const t of suite.tests) {
+      const ok = t.finished && !t.failed
+      list.append(h('button', { class: 'test ' + (ok ? 'ok' : 'bad'), title: 'Show this test', onclick: () => showTest(t.name, suite.name) }, icon(ok ? 'check' : 'error'), h('span', { class: 'name' }, t.name), ok ? null : h('span', { class: 'why' }, t.failed ? t.message : t.waiting ?? 'did not finish: TEST_FINISHED was never reached')))
+    }
+  }
+}
+function testNow() {
+  selectTool('tests')
+  renderTests(true)
+  setTimeout(() => {
+    const p = newPlc()
+    const run = p.ok ? runTests(p, 60_000) : null
+    if (run) {
+      const f = p.fault
+      lastTests = { run, texts: allText(), ms: p.timeMs, fault: f ? `The PLC stopped${files[f.file] ? ` in ${files[f.file].name}, line ${f.line}` : ''}: ${f.msg}` : '' }
+    }
+    renderTests()
+    renderToolTabs()
+  }, 30)
+}
+/** The TEST('name') of a test, or else its method or function block. */
+function showTest(name: string, suite: string) {
+  const own = files.filter(f => !f.library)
+  const quoted = new RegExp(`'${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`, 'i')
+  const type = suite.split('.').pop()!.toLowerCase()
+  for (const f of [...own.filter(f => f.text.toLowerCase().includes(type)), ...own]) {
+    const m = quoted.exec(f.text), sym = m ? null : symbolsIn(f.text).find(x => x.name.toLowerCase() === name.toLowerCase())
+    const pos = m?.index ?? sym?.pos
+    if (pos === undefined) continue
+    if (idOf(f) !== active) openFile(idOf(f))
+    editor.goto(pos)
+    return
+  }
+  toast(`${name} was not found in the code`)
 }
 
 // ───────── share, import, export, about ─────────
 function shareProject() {
-  const data = encodeProject({ v: 1, files, example: exampleId, scene: scene?.id ?? null, cycleMs, scope: scope.paths() })
+  const data = encodeProject({ v: 1, sysml: source?.text, files, example: exampleId, scene: scene?.id ?? null, cycleMs, scope: scope.paths() })
   const url = location.origin + location.pathname + '#p=' + data
   try { history.replaceState(null, '', '#p=' + data) } catch { /* ignore */ }
   copyText(url, 'Link copied. Anyone who opens it gets this project, running.').then(ok => {
@@ -839,6 +1129,13 @@ function exportDialog() {
 }
 
 function takeIncoming(incoming: Incoming[]) {
+  const model = incoming.find(f => /\.sysml$/i.test(f.path))
+  if (model) {
+    const go = () => { setProject({ files: [], example: null, scene: null, scope: [], cycleMs, modified: true, sysml: model.text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') }, false); toast(`${model.path.split('/').pop()} opened`) }
+    if (modified && !ws) confirmDialog('Open this model?', 'The changes you made to the current project will be replaced. Use Export or Share first if you want to keep them.', 'Open the model', go)
+    else go()
+    return
+  }
   if (!incoming.length) { toast('No TwinCAT or .st files found in what you dropped'); return }
   const r = importFiles(incoming)
   if (!r.files.length) { toast(r.notes[0] ?? 'None of these files could be read'); return }
@@ -859,7 +1156,7 @@ function takeIncoming(incoming: Incoming[]) {
     if (r.notes.length > 12) say('warn', `…and ${r.notes.length - 12} more notes.`)
     if (r.notes.length) selectTool('messages')
   }
-  if (!modified || r.files.length > 3) apply(true)
+  if (!modified || ws || r.files.length > 3) apply(true)
   else openDialog(close => h('div', null,
     h('h2', null, `Open ${r.files.length} file${r.files.length > 1 ? 's' : ''}`),
     h('p', null, 'Add them to the project you are working on, or start a new project with only these files?'),
@@ -893,7 +1190,7 @@ el.fileInput.addEventListener('change', async () => {
 function aboutDialog() {
   openDialog(close => h('div', null,
     h('h2', null, 'FirstScan runs Structured Text in your browser'),
-    h('p', null, 'Write PLC code the way you would in TwinCAT 3, press Run and watch it scan. Nothing is installed and nothing leaves your computer: the code is compiled and run right here on this page.'),
+    h('p', null, 'Write PLC code the way you would in TwinCAT 3, press Run and watch it scan. Nothing leaves your computer: the code is compiled and run right here on this page. Open a folder to work on a TwinCAT project of your own and save to its files.'),
     h('div', { class: 'two-col' },
       h('div', null,
         h('h3', null, 'What works'),
@@ -904,15 +1201,19 @@ function aboutDialog() {
           h('li', null, 'TON, TOF, TP, R_TRIG, F_TRIG, CTU, CTD, CTUD, SR, RS'),
           h('li', null, 'Whole numbers that wrap at their real width, REAL at single precision'),
           h('li', null, 'Editing while it runs keeps the values, like an online change'),
-          h('li', null, 'Opening and writing .TcPOU, .TcGVL, .TcDUT and .TcIO files'))),
+          h('li', null, 'Everyday blocks of Beckhoff’s libraries, motion on a simulated axis among them'),
+          h('li', null, 'Opening and saving .TcPOU, .TcGVL, .TcDUT and .TcIO files'),
+          h('li', null, 'Unit tests written for TcUnit'))),
       h('div', null,
         h('h3', null, 'What does not'),
         h('ul', null,
           h('li', null, 'Ladder, function block diagram, SFC and CFC'),
-          h('li', null, 'Raw memory: MEMCPY, pointer arithmetic, a UNION that overlays its members'),
-          h('li', null, 'Beckhoff libraries beyond the basics of Tc2_Standard and Tc2_System, so no motion, no fieldbus, no ADS'),
-          h('li', null, 'ARRAY[*] and several tasks'),
+          h('li', null, 'A UNION that overlays its members, turning a number into a pointer'),
+          h('li', null, 'Real connections: drives, fieldbus, MQTT and OPC UA are simulated inside the PLC'),
+          h('li', null, 'Several tasks, I/O configuration, downloading to a controller'),
           h('li', null, '64-bit whole numbers are exact only up to 2^53')))),
+    h('h3', null, 'Keys'),
+    h('p', null, 'Ctrl or Cmd with Enter: run or pause. With S: save. With P: go to a file, function block or method. F12: go to where a name is declared, Shift+F12: where it is used. Ctrl or Cmd with Shift and F: search all files of an open folder.'),
     h('h3', null, 'Good to know'),
     h('p', null, 'The cycle time is simulated: every cycle takes exactly the time you set, with no jitter. Where a real PLC would silently overwrite memory (an array index out of range, say), FirstScan stops and tells you the line.'),
     h('p', null, 'When you edit running code, all variables keep their values. One difference from TwinCAT: if you edit the start value of a variable, that variable takes the new value at once.'),
@@ -921,36 +1222,274 @@ function aboutDialog() {
     h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: close }, 'Close'))), true)
 }
 
-// ───────── splitter ─────────
-{
-  const saved = pref('split')
-  if (saved) el.main.style.setProperty('--split', saved)
-  splitter.addEventListener('pointerdown', e => {
-    splitter.setPointerCapture(e.pointerId)
-    splitter.classList.add('drag')
-    const move = (ev: PointerEvent) => {
-      const r = el.main.getBoundingClientRect()
-      const pct = Math.max(24, Math.min(72, ((ev.clientX - r.left) / r.width) * 100))
-      el.main.style.setProperty('--split', pct.toFixed(1) + '%')
-      scope.markDirty()
-    }
-    const up = () => {
-      splitter.classList.remove('drag')
-      splitter.removeEventListener('pointermove', move)
-      pref('split', el.main.style.getPropertyValue('--split'))
-    }
-    splitter.addEventListener('pointermove', move)
-    splitter.addEventListener('pointerup', up, { once: true })
-    splitter.addEventListener('pointercancel', up, { once: true })
+// ───────── splitters ─────────
+function dragSplit(bar: HTMLElement, key: string, cssVar: string, toValue: (ev: PointerEvent) => string) {
+  const saved = pref(key)
+  if (saved) el.main.style.setProperty(cssVar, saved)
+  bar.addEventListener('pointerdown', e => {
+    bar.setPointerCapture(e.pointerId)
+    bar.classList.add('drag')
+    const move = (ev: PointerEvent) => { el.main.style.setProperty(cssVar, toValue(ev)); scope.markDirty() }
+    const up = () => { bar.classList.remove('drag'); bar.removeEventListener('pointermove', move); pref(key, el.main.style.getPropertyValue(cssVar)) }
+    bar.addEventListener('pointermove', move)
+    bar.addEventListener('pointerup', up, { once: true })
+    bar.addEventListener('pointercancel', up, { once: true })
   })
 }
+dragSplit(splitter, 'split', '--split', ev => {
+  const r = el.main.getBoundingClientRect(), from = colLeft.getBoundingClientRect().left
+  return Math.max(24, Math.min(72, ((ev.clientX - from) / r.width) * 100)).toFixed(1) + '%'
+})
+dragSplit(splitterEx, 'split.files', '--files', ev => Math.max(160, Math.min(480, ev.clientX - el.main.getBoundingClientRect().left - 10)).toFixed(0) + 'px')
 
 // ───────── keyboard ─────────
 window.addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key === 'Enter') { e.preventDefault(); setRunning(!running) }
-  else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); persist(); toast('Saved in this browser. Use Share or Export to keep a copy') }
+  else if (mod && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    if (ws) { if (e.shiftKey) saveAll(); else saveFile(active) }
+    else { persist(); toast('Saved in this browser. Use Share or Export to keep a copy') }
+  }
+  else if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); if (!document.querySelector('.overlay')) quickOpen() }
+  else if (mod && e.shiftKey && e.key.toLowerCase() === 'f' && ws) { e.preventDefault(); const sel = editor.view.state.sliceDoc(editor.view.state.selection.main.from, editor.view.state.selection.main.to); explorer.search(/\n/.test(sel) ? '' : sel, false) }
 })
+
+// ───────── a folder on disk ─────────
+const draftsOf = (disk: Disk, project: string): Drafts => {
+  const key = `drafts.${disk.id}:${project}`
+  return {
+    load: () => { try { return JSON.parse(pref(key) || '{}') } catch { return {} } },
+    save: d => { pref(key, Object.keys(d).length ? JSON.stringify(d) : '') },
+  }
+}
+
+function folderMenu(): HTMLElement[] {
+  const item = (title: string, sub: string, go: () => void, cls = '') => h('button', { class: 'menu-item' + cls, role: 'menuitem', onclick: () => { toggleMenu(false); go() } }, h('b', null, title), h('span', null, sub))
+  const out: HTMLElement[] = [h('div', { class: 'menu-title' }, ws ? ws.disk.name : 'Your own project')]
+  if (ws) {
+    const w = ws
+    out.push(item(w.title, w.project || 'The .st files of this folder', () => {}, ' current'))
+    if (projectList.length > 1) out.push(item('Open another project in this folder…', `${projectList.length} projects`, () => chooseProject(w.disk, projectList)))
+    out.push(item('New project in this folder…', 'A .plcproj with a task and a MAIN program', () => newProjectDialog(w.disk)))
+    out.push(w.disk.kind === 'browser' ? item('Open another folder…', 'Saves to the files on your disk', pickFolder) : item('Close the folder', 'Back to the examples', closeFolder))
+  } else {
+    if (servedByIde()) out.push(item('Back to your project', 'The folder firstscan ide was started in', () => { connect() }))
+    out.push(item('Open a folder…', 'Edit a TwinCAT project on your disk and save to its files', pickFolder))
+    if (remembered) { const r = remembered; out.push(item(`Open ${r.name} again`, 'The folder you had open last', async () => { if (await r.allowed(true)) openFolder(r) })) }
+  }
+  return out
+}
+let projectList: string[] = []
+let remembered: FolderDisk | null = null
+
+async function pickFolder() {
+  if (!canPickFolder()) {
+    openDialog(close => h('div', null,
+      h('h2', null, 'This browser cannot save to a folder'),
+      h('p', null, 'Chrome and Edge let a page open a folder on your disk, after asking you. Firefox and Safari do not.'),
+      h('p', null, 'In any browser, FirstScan can do it from the command line. In the folder of your project, run:'),
+      h('p', null, h('code', null, 'npx github:Crossthread-ca/firstscan ide')),
+      h('p', null, 'Or drop the folder on this page to try the project here, without saving to your files.'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: close }, 'Close'))))
+    return
+  }
+  try {
+    const d = await FolderDisk.pick()
+    if (d) await openFolder(d)
+  } catch (e) { toast(`The folder could not be opened: ${(e as Error).message}`, 6000) }
+}
+
+/** Open the project in a folder, asking which when there are several, or offering to make one. */
+async function openFolder(disk: Disk) {
+  try {
+    projectList = await disk.projects()
+    if (disk instanceof FolderDisk) { remembered = disk; rememberFolder(disk); pref('folder', 'open') }
+    if (projectList.length > 1) {
+      const last = pref('project.' + disk.id)
+      if (last && projectList.includes(last)) await openProject(disk, last)
+      else chooseProject(disk, projectList)
+    } else if (projectList.length) await openProject(disk, projectList[0])
+    else if ((await disk.read('')).files.length) await openProject(disk, '')
+    else newProjectDialog(disk, true)
+  } catch (e) { toast(`The folder could not be opened: ${(e as Error).message}`, 6000) }
+}
+function chooseProject(disk: Disk, list: string[]) {
+  openDialog(close => h('div', null,
+    h('h2', null, 'Which project?'), h('p', null, `${disk.name} has ${list.length} PLC projects.`),
+    h('div', { class: 'quick-list' }, ...list.map(p => h('button', { class: 'quick', onclick: () => { close(); openProject(disk, p).catch(e => toast((e as Error).message, 6000)) } }, h('b', null, p.replace(/^.*\//, '').replace(/\.plcproj$/i, '')), h('span', null, p)))),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'))))
+}
+function newProjectDialog(disk: Disk, empty = false) {
+  openDialog(close => {
+    const input = h('input', { class: 'text-input', id: 'project-name', value: 'MyProject', spellcheck: false }), err = h('div', { class: 'form-err' })
+    const make = async () => {
+      const name = input.value.trim()
+      if (!/^[A-Za-z_]\w*$/.test(name)) { err.textContent = 'Use letters, digits and _ only, and start with a letter.'; return }
+      try {
+        const p = await Workspace.createProject(disk, name)
+        projectList = await disk.projects()
+        close()
+        await openProject(disk, p)
+      } catch (e) { err.textContent = e instanceof ChangedOnDisk ? `${e.path} exists already. Pick another name.` : (e as Error).message }
+    }
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') make() })
+    return h('div', null,
+      h('h2', null, 'New project'),
+      h('p', null, `${empty ? `There is no PLC project in ${disk.name} yet. ` : ''}FirstScan makes a folder with a .plcproj, a 10 ms task and a MAIN program. Add the .plcproj to a TwinCAT solution with Add Existing Item.`),
+      h('label', { class: 'block', for: 'project-name' }, 'Name'), input, err,
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn primary', onclick: make }, 'Make the project')))
+  })
+}
+async function openProject(disk: Disk, project: string) {
+  const w = await Workspace.open(disk, project, draftsOf(disk, project))
+  pref('project.' + disk.id, project)
+  let saved: { tabs?: string[]; active?: string; cycleMs?: number; scope?: string[] } = {}
+  try { saved = JSON.parse(pref('ws.' + disk.id + ':' + project) || '{}') } catch { /* start fresh */ }
+  const has = (id?: string) => !!id && w.files.some(f => idOf(f) === id)
+  openTabs = (saved.tabs ?? []).filter(has)
+  const first = has(saved.active) ? saved.active! : idOf(w.files.find(f => /^main$/i.test(f.name) && !f.library) ?? w.files.find(f => /^\s*PROGRAM\b/i.test(f.text) && !f.library) ?? w.files[0] ?? { name: '', text: '' })
+  setProject({ files: w.files, example: null, scene: null, scope: saved.scope ?? [], active: first, cycleMs: saved.cycleMs, modified: false, workspace: w }, false)
+  try { history.replaceState(null, '', location.pathname) } catch { /* not allowed in some frames */ }
+  for (const n of w.notes.slice(0, 12)) say('warn', n)
+  if (w.notes.length > 12) say('warn', `…and ${w.notes.length - 12} more notes.`)
+  const unsaved = w.dirtyNames()
+  if (unsaved.length) toast(`Your unsaved edits from last time are back: ${unsaved.slice(0, 3).join(', ')}${unsaved.length > 3 ? ` and ${unsaved.length - 3} more` : ''}`, 5000)
+}
+function closeFolder() {
+  if (!ws) return
+  const n = ws.dirtyNames().length
+  const go = () => { ws!.keepDrafts(); pref('folder', ''); openTabs = []; startPlayground() }
+  if (n) confirmDialog('Close the folder?', `${n} file${n > 1 ? 's have' : ' has'} unsaved edits. They stay in this browser and come back when you open the folder again.`, 'Close it', go)
+  else go()
+}
+
+/** What is different on the page while a folder is open. */
+function paintWorkspace() {
+  explorer.el.hidden = splitterEx.hidden = !ws
+  el.main.classList.toggle('with-files', !!ws)
+  el.save.hidden = !ws
+  const share = document.getElementById('share')
+  if (share) share.hidden = !!ws   // a link would hold the whole project
+  document.title = ws ? `${ws.title} · FirstScan` : 'FirstScan'
+  explorer.show(ws, active)
+  paintSave()
+}
+function paintSave() {
+  if (!ws) return
+  const n = ws.dirtyNames().length
+  const label = n > 1 ? `Save all (${n})` : 'Save'
+  if (el.save.textContent === label && el.save.disabled === !n) return
+  clear(el.save)
+  el.save.append(icon('save'), h('span', { class: 'txt' }, label))
+  el.save.title = n ? `Save to disk (${/Mac/.test(navigator.platform) ? '⌘S' : 'Ctrl+S'} for the open file)` : 'Everything is saved'
+  el.save.disabled = !n
+}
+let saving: Promise<unknown> = Promise.resolve()
+/** One after the other: two saves of one file must not cross. */
+function saveFile(id: string): Promise<boolean> {
+  const w = ws, f = files[fileIndex(id)]
+  if (!w || !f || f.library || !w.units.has(f.name)) return Promise.resolve(true)
+  const run = saving.then(async () => {
+    try {
+      if (await w.save(f.name)) toast(`${f.name} saved`)
+      saveProblems.delete(id)
+      return true
+    } catch (e) {
+      if (e instanceof SaveError) { saveProblems.set(id, { msg: e.message.replace(/\.$/, ''), line: e.line }); toast(`${f.name} was not saved`, 4000) }
+      else if (!(e instanceof ChangedOnDisk)) toast(`${f.name} was not saved: ${(e as Error).message}`, 7000)
+      return false
+    } finally { if (ws === w) { paintNote(); paintSave(); renderTabs() } }
+  })
+  saving = run
+  return run
+}
+async function saveAll() {
+  if (!ws) return
+  let bad = ''
+  for (const n of ws.dirtyNames()) if (!(await saveFile(n))) bad ||= n
+  if (bad && bad !== active && !saveProblems.has(active)) openFile(bad)
+}
+/** After a conflict was settled, or something else changed the text of a file. */
+function afterSettle(f: ProjectFile) {
+  editor.replace(idOf(f), f.text)
+  paintNote(); paintSave(); renderTabs(); compile('edit')
+}
+/** A file is gone from the project. */
+function dropped(f: ProjectFile) {
+  if (!ws) return
+  files = ws.files
+  editor.forget(idOf(f))
+  closeTab(idOf(f))
+  if (!openTabs.length && files.length) openFile(idOf(files[0]))
+  paintSave(); compile('edit'); persist()
+}
+function renameDialog(name: string) {
+  const w = ws, f = w?.file(name)
+  if (!w || !f) return
+  openDialog(close => {
+    const input = h('input', { class: 'text-input', id: 'rename-to', value: name, spellcheck: false }), err = h('div', { class: 'form-err' })
+    const go = async () => {
+      const to = input.value.trim()
+      if (to === name) { close(); return }
+      const e = validName(to, f)
+      if (e) { err.textContent = e; return }
+      try {
+        await w.rename(name, to)
+        editor.forget(name)
+        files = w.files
+        openTabs = openTabs.map(x => (x === name ? to : x))
+        close()
+        openFile(active === name ? to : active)
+        compile('edit'); paintSave(); persist()
+        const left = w.files.filter(x => !x.library && x !== f && new RegExp(`(?<!\\w)${name}(?!\\w)`, 'i').test(x.text)).length
+        if (left) toast(`${left} other file${left > 1 ? 's' : ''} still use${left > 1 ? '' : 's'} the name ${name}. Shift+F12 on it lists the places`, 6000)
+      } catch (x) { err.textContent = (x as Error).message }
+    }
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') go() })
+    return h('div', null,
+      h('h2', null, `Rename ${name}`),
+      h('p', null, 'The file, its declaration and the project are changed. Code in other files that uses the old name is not.'),
+      h('label', { class: 'block', for: 'rename-to' }, 'New name'), input, err,
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'), h('button', { class: 'btn primary', onclick: go }, 'Rename')))
+  })
+}
+
+/** Look every now and then whether something else changed the files: TwinCAT, git, another editor. */
+let looking = false
+async function lookAtDisk() {
+  const w = ws
+  if (!w || looking || document.visibilityState !== 'visible') return
+  looking = true
+  try {
+    await saving
+    const r = await w.refresh()
+    if (!r || ws !== w || !(r.structure || r.reloaded.length || r.conflicts.length)) return
+    files = w.files
+    for (const n of r.reloaded) { const f = w.file(n); if (f) editor.replace(n, f.text) }
+    if (r.structure) openFile(fileIndex(active) >= 0 ? active : openTabs.find(t => fileIndex(t) >= 0) ?? (files[0] ? idOf(files[0]) : ''))
+    paintNote(); paintSave()
+    compile('edit')
+    const n = r.reloaded.length
+    if (n) toast(n === 1 ? `${r.reloaded[0]} was changed on disk and loaded again` : `${n} files were changed on disk and loaded again`)
+    else if (r.structure) toast('The project was changed on disk and loaded again')
+  } catch (e) {
+    if (!offline) { offline = true; say('error', (e as Error).message); toast((e as Error).message, 7000) }
+    return
+  } finally { looking = false }
+  offline = false
+}
+let offline = false
+window.addEventListener('focus', () => lookAtDisk())
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') ws?.keepDrafts() })
+{
+  const again = async () => { const t = performance.now(); await lookAtDisk(); setTimeout(again, Math.max(2000, (performance.now() - t) * 20)) }
+  setTimeout(again, 2000)
+}
+
+async function connect() {
+  try { await openFolder(await ServerDisk.connect()) } catch (e) { toast((e as Error).message, 8000) }
+}
 
 // ───────── the loop ─────────
 let last = performance.now()
@@ -959,6 +1498,7 @@ let lastUi = 0
 function refreshUi(force = false) {
   paintCount()
   if (tool === 'watch') watch.refresh(force)
+  if (tool === 'reqs') reqs.refresh()
   paintInline(force)
   renderGoals()
   drainLog()
@@ -988,31 +1528,39 @@ function frame(now: number) {
 }
 
 // ───────── start ─────────
-function start() {
+const known = (id: string) => !!exampleById(id) || !!modelById(id)
+function startPlayground() {
+  const saved = loadLocal()
+  if (saved && saved.modified) {
+    setProject({ files: saved.files, example: saved.example ?? null, scene: sceneById(saved.scene ?? undefined) ?? null, scope: saved.scope ?? [], active: saved.active, cycleMs: saved.cycleMs, modified: true, sysml: saved.sysml }, true)
+  } else {
+    loadExample(saved?.example && known(saved.example) ? saved.example : DEFAULT_EXAMPLE, true)
+  }
+}
+async function start() {
+  requestAnimationFrame(frame)
   const hash = location.hash.slice(1)
   if (hash.startsWith('p=')) {
     const p = decodeProject(hash.slice(2))
     if (p) {
-      setProject({ files: p.files, example: p.example ?? null, scene: sceneById(p.scene ?? undefined) ?? null, scope: p.scope ?? [], cycleMs: p.cycleMs, modified: true }, true)
-      requestAnimationFrame(frame)
+      setProject({ files: p.files, example: p.example ?? null, scene: sceneById(p.scene ?? undefined) ?? null, scope: p.scope ?? [], cycleMs: p.cycleMs, modified: true, sysml: p.sysml }, true)
       return
     }
     toast('This link could not be read. Here is an example instead.', 5000)
-  } else if (hash && exampleById(hash)) {
+  } else if (hash && known(hash)) {
     loadExample(hash, true)
-    requestAnimationFrame(frame)
     return
   }
-  const saved = loadLocal()
-  if (saved && saved.modified) {
-    setProject({ files: saved.files, example: saved.example ?? null, scene: sceneById(saved.scene ?? undefined) ?? null, scope: saved.scope ?? [], active: saved.active, cycleMs: saved.cycleMs, modified: true }, true)
-  } else {
-    loadExample(saved?.example && exampleById(saved.example) ? saved.example : DEFAULT_EXAMPLE, true)
-  }
-  requestAnimationFrame(frame)
+  // with a folder behind the page, that is what to show; the examples only when it has no project
+  if (servedByIde()) { await connect(); if (!ws) startPlayground(); return }
+  startPlayground()
+  if (SANDBOX) return
+  remembered = canPickFolder() ? await lastFolder() : null
+  // Chrome may have been told to allow this folder on every visit: then go on where it was left
+  if (remembered && pref('folder') === 'open' && !location.hash.startsWith('#p=') && await remembered.allowed(false).catch(() => false)) await openFolder(remembered)
 }
 window.addEventListener('hashchange', () => {
   const hash = location.hash.slice(1)
-  if (hash && hash !== exampleId && exampleById(hash) && !modified) loadExample(hash, true)
+  if (hash && hash !== exampleId && known(hash) && !modified && !ws) loadExample(hash, true)
 })
 start()

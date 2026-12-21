@@ -1,0 +1,106 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_ArchMove" Id="{f1257ca4-0000-4000-8000-00000000002c}" SpecialFunc="None">
+    <Declaration><![CDATA[// One move of the gripper: straight up, round the robot at a safe height, and
+// straight down, with round corners. A straight line across would pass close to
+// the robot's foot, where joint 1 cannot turn fast enough to follow.
+// Either end may itself be moving, like a box on the belt.
+FUNCTION_BLOCK FB_ArchMove
+VAR_INPUT
+    stFrom    : ST_Pose;
+    stTo      : ST_Pose;
+    fTravelZ  : LREAL := 1250.0;    // height of the flat part, mm
+    fRadius   : LREAL := 260.0;     // of the round corners, mm
+    fSpeed    : LREAL := 4800.0;    // highest speed, mm/s
+    fAccel    : LREAL := 14000.0;    // highest acceleration, mm/s2
+    fDt       : LREAL;              // seconds that pass now; less than a cycle = slower
+END_VAR
+VAR_OUTPUT
+    stPose    : ST_Pose;            // where the gripper should be now
+    bDone     : BOOL;
+    fProgress : LREAL;              // 0 .. 1
+END_VAR
+VAR
+    fTime, fDuration : LREAL;
+    fReach1, fReach2 : LREAL;       // distance from the robot at either end ...
+    fAngle1, fAngle2 : LREAL;       // ... and the direction, radians
+    fAcross   : LREAL;              // distance over the floor
+    r1, r2    : LREAL;              // the two corners
+    fUp, fArc1, fFlat, fArc2, fDown : LREAL;    // the five pieces of the path
+    fLength   : LREAL;
+    s, d      : LREAL;              // way along the path, way over the floor
+    fReach, fAngle : LREAL;
+END_VAR
+VAR CONSTANT
+    PI        : LREAL := 3.141592653589793;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// 1. The shape of the path.
+fReach1 := SQRT(stFrom.fX * stFrom.fX + stFrom.fY * stFrom.fY);
+fReach2 := SQRT(stTo.fX * stTo.fX + stTo.fY * stTo.fY);
+fAngle1 := F_Atan2(stFrom.fY, stFrom.fX);
+fAngle2 := F_Atan2(stTo.fY, stTo.fX);
+fAcross := SQRT(EXPT(fReach2 - fReach1, 2) + EXPT(MAX(fReach1, fReach2) * (fAngle2 - fAngle1), 2));
+r1      := MAX(MIN(fRadius, fTravelZ - stFrom.fZ, fAcross / 2.0), 0.0);
+r2      := MAX(MIN(fRadius, fTravelZ - stTo.fZ, fAcross / 2.0), 0.0);
+fUp     := fTravelZ - stFrom.fZ - r1;
+fArc1   := r1 * PI / 2.0;
+fFlat   := fAcross - r1 - r2;
+fArc2   := r2 * PI / 2.0;
+fDown   := fTravelZ - stTo.fZ - r2;
+fLength := fUp + fArc1 + fFlat + fArc2 + fDown;
+
+// 2. The time it takes, so that neither limit is broken.
+IF fDuration = 0.0 THEN
+    fDuration := MAX(2.0 * fLength / fSpeed, SQRT(2.0 * PI * fLength / fAccel), 0.05);
+END_IF
+fTime     := MIN(fTime + fDt, fDuration);
+fProgress := fTime / fDuration;
+bDone     := fTime >= fDuration;
+
+// 3. How far along we are. This curve starts and ends without speed and without
+//    acceleration, so nothing jerks.
+s := fLength * (fProgress - SIN(2.0 * PI * fProgress) / (2.0 * PI));
+
+// 4. The point there.
+IF s < fUp THEN
+    d := 0.0;
+    stPose.fZ := stFrom.fZ + s;
+ELSIF s < fUp + fArc1 THEN
+    s := (s - fUp) / r1;                                  // now an angle
+    d := r1 * (1.0 - COS(s));
+    stPose.fZ := fTravelZ - r1 + r1 * SIN(s);
+ELSIF s < fUp + fArc1 + fFlat THEN
+    d := r1 + s - fUp - fArc1;
+    stPose.fZ := fTravelZ;
+ELSIF s < fUp + fArc1 + fFlat + fArc2 THEN
+    s := (s - fUp - fArc1 - fFlat) / r2;
+    d := fAcross - r2 + r2 * SIN(s);
+    stPose.fZ := fTravelZ - r2 + r2 * COS(s);
+ELSE
+    d := fAcross;
+    stPose.fZ := stTo.fZ + fLength - s;
+END_IF
+IF fAcross > 0.001 THEN
+    d := d / fAcross;
+ELSE
+    d := fProgress;
+END_IF
+fReach := fReach1 + (fReach2 - fReach1) * d;
+fAngle := fAngle1 + (fAngle2 - fAngle1) * d;
+stPose.fX   := fReach * COS(fAngle);
+stPose.fY   := fReach * SIN(fAngle);
+stPose.fYaw := stFrom.fYaw + (stTo.fYaw - stFrom.fYaw) * d;]]></ST>
+    </Implementation>
+    <Method Name="Start" Id="{f1257ca4-0000-4000-8000-00000000002d}">
+      <Declaration><![CDATA[// Call this once before a new move.
+METHOD Start]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fTime := 0.0;
+fDuration := 0.0;
+bDone := FALSE;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

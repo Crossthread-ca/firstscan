@@ -11,7 +11,9 @@ const NAMES: Record<string, string> = { tests: 'unit-tests', pumps: 'pump-statio
 let n = 0
 const stable = (xml: string) => xml.replace(/\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}/g, () => { const h = (++n).toString(16).padStart(12, '0'); return `{f1257ca4-0000-4000-8000-${h}}` })
 rmSync('samples', { recursive: true, force: true })
-for (const ex of EXAMPLES) {
+// the ids are counted in this order: newer examples go last, so the files of the older ones stay the same
+const NEWER = ['robot']
+for (const ex of [...EXAMPLES].sort((a, b) => NEWER.indexOf(a.id) - NEWER.indexOf(b.id))) {
   if (ex.id === 'blank') continue
   const dir = join('samples', NAMES[ex.id] ?? ex.id)
   for (const f of exampleFiles(ex)) {

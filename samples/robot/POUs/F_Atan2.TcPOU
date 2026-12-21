@@ -1,0 +1,21 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_Atan2" Id="{f1257ca4-0000-4000-8000-00000000002b}" SpecialFunc="None">
+    <Declaration><![CDATA[// The angle of the point (fX, fY), all the way round: -pi to pi.
+FUNCTION F_Atan2 : LREAL
+VAR_INPUT
+    fY : LREAL;
+    fX : LREAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF fX > 0.0 THEN
+    F_Atan2 := ATAN(fY / fX);
+ELSIF fX < 0.0 THEN
+    F_Atan2 := ATAN(fY / fX) + SEL(fY < 0.0, 3.141592653589793, -3.141592653589793);
+ELSE
+    F_Atan2 := SEL(fY < 0.0, SEL(fY > 0.0, 0.0, 1.5707963267948966), -1.5707963267948966);
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

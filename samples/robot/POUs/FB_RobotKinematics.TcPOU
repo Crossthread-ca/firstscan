@@ -1,0 +1,107 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_RobotKinematics" Id="{f1257ca4-0000-4000-8000-00000000002a}" SpecialFunc="None">
+    <Declaration><![CDATA[// Inverse kinematics: from a pose of the gripper to the six joint angles.
+//
+// The axes of joints 4, 5 and 6 meet in one point, the wrist. That splits the
+// problem in two: joints 1 to 3 bring the wrist to its place, and joints 4 to 6
+// then turn the gripper the right way.
+FUNCTION_BLOCK FB_RobotKinematics
+VAR_INPUT
+    stPose     : ST_Pose;
+END_VAR
+VAR_OUTPUT
+    aJoint     : ARRAY[1..6] OF LREAL;    // degrees; the last good ones if out of reach
+    bReachable : BOOL;
+END_VAR
+VAR CONSTANT
+    SHOULDER_Z : LREAL := 800.0;    // height of the shoulder, mm
+    SHOULDER_X : LREAL := 200.0;    // how far it sits in front of joint 1
+    UPPER_ARM  : LREAL := 900.0;    // shoulder to elbow
+    FOREARM    : LREAL := 900.0;    // elbow to wrist
+    TOOL       : LREAL := 340.0;    // wrist to suction cups
+    DEG        : LREAL := 57.29577951308232;
+END_VAR
+VAR
+    fSinA, fCosA, fSinB, fCosB, fSinC, fCosC : LREAL;
+    fAxisX, fAxisY, fAxisZ : LREAL;       // the way the gripper points
+    fWristX, fWristY, fWristZ : LREAL;
+    fOut, fUp, fDist : LREAL;             // from the shoulder to the wrist
+    q1, q2, q3, q23  : LREAL;             // radians
+    fSin1, fCos1, fSin23, fCos23 : LREAL;
+    fAlong, fSide, fDown : LREAL;         // the gripper's axis, seen from the forearm
+    fN, fT           : LREAL;
+    q6               : LREAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fSinA := SIN(stPose.fYaw / DEG);     fCosA := COS(stPose.fYaw / DEG);
+fSinB := SIN(stPose.fPitch / DEG);   fCosB := COS(stPose.fPitch / DEG);
+fSinC := SIN(stPose.fRoll / DEG);    fCosC := COS(stPose.fRoll / DEG);
+
+// 1. From the suction cups back along the gripper to the wrist.
+fAxisX := fCosA * fCosB;
+fAxisY := fSinA * fCosB;
+fAxisZ := -fSinB;
+fWristX := stPose.fX - TOOL * fAxisX;
+fWristY := stPose.fY - TOOL * fAxisY;
+fWristZ := stPose.fZ - TOOL * fAxisZ;
+
+// 2. Joint 1 turns the arm towards the wrist. What is left is a triangle:
+//    upper arm, forearm, and the line from the shoulder to the wrist.
+q1    := F_Atan2(fWristY, fWristX);
+fOut  := SQRT(fWristX * fWristX + fWristY * fWristY) - SHOULDER_X;
+fUp   := fWristZ - SHOULDER_Z;
+fDist := SQRT(fOut * fOut + fUp * fUp);
+
+bReachable := fDist < UPPER_ARM + FOREARM AND fDist > ABS(UPPER_ARM - FOREARM) + 1.0;
+IF NOT bReachable THEN
+    RETURN;
+END_IF
+
+// The law of cosines gives its corners. The elbow could be above or below
+// that line; above keeps it clear of the belt.
+q2 := F_Atan2(fOut, fUp)
+      - ACOS((UPPER_ARM * UPPER_ARM + fDist * fDist - FOREARM * FOREARM) / (2.0 * UPPER_ARM * fDist));
+q3 := 90.0 / DEG
+      - ACOS((UPPER_ARM * UPPER_ARM + FOREARM * FOREARM - fDist * fDist) / (2.0 * UPPER_ARM * FOREARM));
+
+// 3. Look at the gripper's axis from the forearm: joint 5 is the angle between
+//    the two, joint 4 the side it bends to.
+q23 := q2 + q3;
+fSin1  := SIN(q1);    fCos1  := COS(q1);
+fSin23 := SIN(q23);   fCos23 := COS(q23);
+fAlong := (fCos1 * fAxisX + fSin1 * fAxisY) * fCos23 - fAxisZ * fSin23;
+fSide  := -fSin1 * fAxisX + fCos1 * fAxisY;
+fDown  := -(fCos1 * fAxisX + fSin1 * fAxisY) * fSin23 - fAxisZ * fCos23;
+
+aJoint[1] := q1 * DEG;
+aJoint[2] := q2 * DEG;
+aJoint[3] := q3 * DEG;
+aJoint[5] := F_Atan2(SQRT(fSide * fSide + fDown * fDown), fAlong) * DEG;
+IF aJoint[5] > 0.01 THEN              // in line with the forearm, joint 4 can stay where it is
+    aJoint[4] := F_Atan2(fSide, fDown) * DEG;
+END_IF
+
+// 4. Joint 6 turns the gripper about its own axis. fN and fT are the forearm's
+//    direction, measured across the gripper.
+fN := (-fSinA * fCosC + fCosA * fSinB * fSinC) * fCos1 * fCos23
+      + (fCosA * fCosC + fSinA * fSinB * fSinC) * fSin1 * fCos23
+      - fCosB * fSinC * fSin23;
+fT := (fSinA * fSinC + fCosA * fSinB * fCosC) * fCos1 * fCos23
+      + (-fCosA * fSinC + fSinA * fSinB * fCosC) * fSin1 * fCos23
+      - fCosB * fCosC * fSin23;
+IF aJoint[5] > 0.01 THEN
+    q6 := F_Atan2(fN, fT) * DEG;
+    // of all the angles that look the same, take the one nearest to where it is
+    WHILE q6 - aJoint[6] > 180.0 DO
+        q6 := q6 - 360.0;
+    END_WHILE
+    WHILE q6 - aJoint[6] < -180.0 DO
+        q6 := q6 + 360.0;
+    END_WHILE
+    aJoint[6] := q6;
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

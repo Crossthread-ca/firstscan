@@ -6,7 +6,11 @@
 
 import { lex } from './lexer'
 
-export interface XmlNode { tag: string; attrs: Record<string, string>; children: XmlNode[]; text: string }
+export interface XmlNode {
+  tag: string; attrs: Record<string, string>; children: XmlNode[]; text: string
+  /** Offsets in the source: of the element, of what is inside it, and of its end. */
+  start: number; innerStart: number; innerEnd: number; end: number
+}
 
 const decodeEntities = (s: string) => s.replace(/&(#x?[0-9a-fA-F]+|lt|gt|amp|quot|apos);/g, (_, e: string) => {
   if (e === 'lt') return '<'
@@ -20,7 +24,7 @@ const decodeEntities = (s: string) => s.replace(/&(#x?[0-9a-fA-F]+|lt|gt|amp|quo
 
 /** A small XML reader: enough for TwinCAT's object files, and the same in Node and the browser. */
 export function parseXml(src: string): XmlNode | null {
-  const root: XmlNode = { tag: '#root', attrs: {}, children: [], text: '' }
+  const root: XmlNode = { tag: '#root', attrs: {}, children: [], text: '', start: 0, innerStart: 0, innerEnd: src.length, end: src.length }
   const stack: XmlNode[] = [root]
   let i = 0
   const n = src.length
@@ -48,7 +52,7 @@ export function parseXml(src: string): XmlNode | null {
     } else if (src[lt + 1] === '/') {
       const end = src.indexOf('>', lt)
       if (end < 0) return null
-      if (stack.length > 1) stack.pop()
+      if (stack.length > 1) { const closed = stack.pop()!; closed.innerEnd = lt; closed.end = end + 1 }
       i = end + 1
     } else {
       // opening tag; attribute values may contain ">"
@@ -67,7 +71,7 @@ export function parseXml(src: string): XmlNode | null {
       if (selfClose) inner = inner.slice(0, -1)
       const m = /^([^\s]+)/.exec(inner)
       if (!m) return null
-      const node: XmlNode = { tag: m[1], attrs: {}, children: [], text: '' }
+      const node: XmlNode = { tag: m[1], attrs: {}, children: [], text: '', start: lt, innerStart: j + 1, innerEnd: j + 1, end: j + 1 }
       const re = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g
       let a: RegExpExecArray | null
       while ((a = re.exec(inner.slice(m[1].length)))) node.attrs[a[1]] = decodeEntities(a[3] ?? a[4] ?? '')
@@ -79,8 +83,7 @@ export function parseXml(src: string): XmlNode | null {
   return root.children[0] ?? null
 }
 
-const child = (n: XmlNode | undefined, tag: string) => n?.children.find(c => c.tag === tag)
-const kids = (n: XmlNode, tag: string) => n.children.filter(c => c.tag === tag)
+export const child = (n: XmlNode | undefined, tag: string) => n?.children.find(c => c.tag === tag)
 
 export type UnitKind = 'pou' | 'gvl' | 'dut' | 'itf'
 /** A part of a TwinCAT object inside the joined text: "FB_Lamp.Reset (Impl)" starting at a line. */
@@ -104,7 +107,7 @@ export function locate(parts: UnitPart[], line: number): { label: string; line: 
   return hit ? { label: hit.label, line: line - hit.line + 1 } : null
 }
 
-const LANG_NAMES: Record<string, string> = {
+export const LANG_NAMES: Record<string, string> = {
   NWL: 'ladder or function block diagram', LD: 'ladder', FBD: 'function block diagram', CFC: 'CFC',
   SFC: 'sequential function chart', IL: 'instruction list', UML: 'UML',
 }
@@ -119,8 +122,8 @@ function implText(owner: XmlNode, what: string, warnings: string[]): string {
   return ''
 }
 
-const tidy = (s: string) => s.replace(/\r\n?/g, '\n').replace(/^﻿/, '')
-const block = (s: string) => { const t = tidy(s).replace(/\s+$/, ''); return t ? t + '\n' : '' }
+export const tidy = (s: string) => s.replace(/\r\n?/g, '\n').replace(/^﻿/, '')
+export const block = (s: string) => { const t = tidy(s).replace(/\s+$/, ''); return t ? t + '\n' : '' }
 
 function membersText(j: Joiner, owner: XmlNode, ownerName: string, warnings: string[], isInterface: boolean) {
   for (const c of owner.children) {
@@ -223,15 +226,13 @@ export function plcprojFiles(xml: string): string[] {
   return out
 }
 
-void kids
-
 // ───────── export ─────────
 import { parseFile } from './parser'
-import type { MethodDecl, PropertyDecl } from './ast'
+import { splitUnit, type Member, type Piece, type Pieces } from './tcsplit'
 
 export interface ExportedFile { path: string; xml: string }
 
-const guid = () => {
+export const guid = () => {
   const b = new Uint8Array(16)
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b)
   else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256)
@@ -240,36 +241,25 @@ const guid = () => {
   const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
   return `{${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}}`
 }
-const cdata = (t: string) => `<![CDATA[${t.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
-const attr = (t: string) => t.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-const wrap = (inner: string) => `<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">\n${inner}</TcPlcObject>\n`
-const trimBlock = (t: string) => t.replace(/^\s*\n/, '').replace(/\s+$/, '')
+export const cdata = (t: string) => `<![CDATA[${t.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
+export const attr = (t: string) => t.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+export const wrap = (inner: string) => `<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">\n${inner}</TcPlcObject>\n`
+export const trimBlock = (t: string) => t.replace(/^\s*\n/, '').replace(/\s+$/, '')
 
-function methodXml(text: string, m: MethodDecl, indent: string, withBody: boolean): string {
-  const decl = trimBlock(text.slice(m.range.declStart, m.range.declEnd))
-  const impl = trimBlock(text.slice(m.range.implStart, m.range.implEnd))
-  if (m.kind === 'action') {
-    return `${indent}<Action Name="${attr(m.raw)}" Id="${guid()}">\n${indent}  <Implementation>\n${indent}    <ST>${cdata(impl)}</ST>\n${indent}  </Implementation>\n${indent}</Action>\n`
-  }
-  return `${indent}<Method Name="${attr(m.raw)}" Id="${guid()}">\n${indent}  <Declaration>${cdata(decl)}</Declaration>\n`
-    + (withBody ? `${indent}  <Implementation>\n${indent}    <ST>${cdata(impl)}</ST>\n${indent}  </Implementation>\n` : '')
-    + `${indent}</Method>\n`
+export const st = (impl: string, pad: string) => `${pad}<Implementation>\n${pad}  <ST>${cdata(impl)}</ST>\n${pad}</Implementation>\n`
+
+export function accessorXml(tag: 'Get' | 'Set', p: Piece, pad: string, withBody: boolean): string {
+  return `${pad}<${tag} Name="${tag}" Id="${guid()}">\n${pad}  <Declaration>${cdata((p.decl || 'VAR\nEND_VAR') + '\n')}</Declaration>\n${withBody ? st(p.impl, pad + '  ') : ''}${pad}</${tag}>\n`
 }
 
-function propertyXml(text: string, p: PropertyDecl, indent: string, withBody: boolean): string {
-  const decl = trimBlock(text.slice(p.start, p.declEnd)).replace(/;$/, '')
-  let out = `${indent}<Property Name="${attr(p.raw)}" Id="${guid()}">\n${indent}  <Declaration>${cdata(decl)}</Declaration>\n`
-  for (const acc of ['get', 'set'] as const) {
-    const part = p[acc]
-    if (!part) continue
-    const Tag = acc === 'get' ? 'Get' : 'Set'
-    const d = trimBlock(text.slice(part.range.declStart, part.range.declEnd)) || 'VAR\nEND_VAR'
-    const impl = trimBlock(text.slice(part.range.implStart, part.range.implEnd))
-    out += `${indent}  <${Tag} Name="${Tag}" Id="${guid()}">\n${indent}    <Declaration>${cdata(d + '\n')}</Declaration>\n`
-      + (withBody ? `${indent}    <Implementation>\n${indent}      <ST>${cdata(impl)}</ST>\n${indent}    </Implementation>\n` : '')
-      + `${indent}  </${Tag}>\n`
-  }
-  return out + `${indent}</Property>\n`
+/** A method, property or action as TwinCAT writes it. */
+export function memberXml(m: Member, pad: string, withBody: boolean): string {
+  const open = `${pad}<${m.kind} Name="${attr(m.name)}" Id="${guid()}">\n`
+  const decl = m.kind === 'Action' ? '' : `${pad}  <Declaration>${cdata(m.decl)}</Declaration>\n`
+  const inside = m.kind === 'Property'
+    ? (m.get ? accessorXml('Get', m.get, pad + '  ', withBody) : '') + (m.set ? accessorXml('Set', m.set, pad + '  ', withBody) : '')
+    : withBody ? st(m.impl, pad + '  ') : ''
+  return `${open}${decl}${inside}${pad}</${m.kind}>\n`
 }
 
 /**
@@ -287,14 +277,12 @@ export function exportUnit(name: string, text: string): ExportedFile[] {
       // comments above the POU keyword belong to its declaration
       const lead = text.slice(prevEnd, d.range.declStart)
       const leadComment = /\S/.test(lead) && /^\s*(\/\/|\(\*)/.test(lead) ? trimBlock(lead) + '\n' : ''
-      let decl = trimBlock(text.slice(d.range.declStart, d.range.declEnd))
-      if (d.implicit) decl = `PROGRAM ${d.raw}\n${decl}`
-      const impl = trimBlock(text.slice(d.range.implStart, d.range.implEnd))
-      let body = `  <POU Name="${attr(d.raw)}" Id="${guid()}" SpecialFunc="None">\n    <Declaration>${cdata(leadComment + decl + '\n')}</Declaration>\n`
-        + `    <Implementation>\n      <ST>${cdata(impl)}</ST>\n    </Implementation>\n`
-      for (const p of d.properties) body += propertyXml(text, p, '    ', true)
-      for (const m of d.methods) body += methodXml(text, m, '    ', true)
-      body += '  </POU>\n'
+      const pieces: Pieces = d.implicit
+        ? { kind: 'pou', name: d.raw, members: [], decl: `PROGRAM ${d.raw}\n${trimBlock(text.slice(d.range.declStart, d.range.declEnd))}`, impl: trimBlock(text.slice(d.range.implStart, d.range.implEnd)) }
+        : splitUnit(text.slice(d.range.declStart, d.end), undefined, true)
+      const body = `  <POU Name="${attr(d.raw)}" Id="${guid()}" SpecialFunc="None">\n    <Declaration>${cdata(leadComment + pieces.decl + '\n')}</Declaration>\n`
+        + `    <Implementation>\n      <ST>${cdata(trimBlock(pieces.impl))}</ST>\n    </Implementation>\n`
+        + pieces.members.map(m => memberXml(m, '    ', true)).join('') + '  </POU>\n'
       out.push({ path: `POUs/${d.raw}.TcPOU`, xml: wrap(body) })
       prevEnd = d.end
     } else if (d.k === 'type') {
@@ -308,12 +296,9 @@ export function exportUnit(name: string, text: string): ExportedFile[] {
       gvlParts.push((/^\s*(\/\/|\(\*)/.test(lead) ? trimBlock(lead) + '\n' : '') + trimBlock(text.slice(d.start, d.end)))
       prevEnd = d.end
     } else {
-      const firstMember = Math.min(...d.methods.map(m => m.range.declStart), ...d.properties.map(p => p.start), d.end)
-      const decl = trimBlock(text.slice(d.start, firstMember)).replace(/\s*END_INTERFACE\s*$/i, '')
-      let body = `  <Itf Name="${attr(d.raw)}" Id="${guid()}">\n    <Declaration>${cdata(decl + '\n')}</Declaration>\n`
-      for (const m of d.methods) body += methodXml(text, m, '    ', false)
-      for (const p of d.properties) body += propertyXml(text, p, '    ', false)
-      body += '  </Itf>\n'
+      const pieces = splitUnit(text.slice(d.start, d.end), undefined, true)
+      const body = `  <Itf Name="${attr(d.raw)}" Id="${guid()}">\n    <Declaration>${cdata(pieces.decl + '\n')}</Declaration>\n`
+        + pieces.members.map(m => memberXml(m, '    ', false)).join('') + '  </Itf>\n'
       out.push({ path: `ITFs/${d.raw}.TcIO`, xml: wrap(body) })
       prevEnd = d.end
     }

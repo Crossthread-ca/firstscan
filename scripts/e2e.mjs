@@ -125,6 +125,65 @@ if (!box) { check('motor scene is shown', false) } else {
   check('the emergency stop stops it', /FALSE/.test(await page.locator('.wrow', { hasText: 'bMotor' }).locator('.bv').innerText()))
   await shot('e2e-motor')
 }
+// the robot cell in 3D
+await page.goto(url + '#robot')
+await page.reload()
+await page.locator('.scene-card button', { hasText: /^Start$/ }).click()
+// without a graphics card the scene is drawn slowly and the PLC waits for it, so wait for the box and not for a time
+const t0 = Date.now()
+await page.locator('.goal.done').first().waitFor({ timeout: 40000 }).catch(() => {})
+check('the robot takes its first box', (await page.locator('.goal.done').count()) >= 1, `${((Date.now() - t0) / 1000).toFixed(1)} s, ${await text('.count')}`)
+await shot('e2e-robot')
+// a project made from a SysML v2 model
+await page.goto(url + '#sysml-pump-broken')
+await page.reload()
+await page.waitForTimeout(600)
+check('a SysML v2 model opens with its translation', /Model\.sysml[\s\S]*FB_Pump[\s\S]*PRG_Requirements/.test(await text('.tabs')))
+await page.locator('#check-model').click()
+await page.waitForTimeout(700)
+check('the check finds the requirement that can be broken', /1 can be broken/.test(await page.locator('.test-head').last().innerText()) && /noDryRun/.test(await page.locator('.req', { has: page.locator('.req-tag.bad') }).innerText()))
+await shot('e2e-sysml')
+await page.locator('.cm-line', { hasText: 'accept when start and not stop' }).click()
+await page.keyboard.press('End')
+await page.keyboard.type(' if level >= restartLevel')
+await page.waitForTimeout(700)
+await page.locator('#check-model').click()
+await page.waitForTimeout(700)
+check('with the model corrected it holds', /None can be broken/.test(await page.locator('.test-head').last().innerText()) && (await page.locator('.req-tag.ok').count()) === 3)
+// a folder on disk, opened by the browser itself. The page's own private folder stands in for one that was picked
+await page.goto(url + '#blinker')
+await page.reload()
+await page.waitForTimeout(600)
+await page.evaluate(async files => {
+  const root = await navigator.storage.getDirectory()
+  for (const [path, text] of files) {
+    let dir = root
+    const parts = path.split('/')
+    for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true })
+    const w = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable()
+    await w.write(text); await w.close()
+  }
+  window.showDirectoryPicker = async () => root
+}, [['PLC/PLC.plcproj', '<Project>\n  <ItemGroup>\n    <Compile Include="POUs\\MAIN.TcPOU">\n      <SubType>Code</SubType>\n    </Compile>\n  </ItemGroup>\n</Project>\n'], ['PLC/POUs/MAIN.TcPOU', '\uFEFF' + tc.replace(/\n/g, '\r\n')]])
+await page.locator('.picker-btn').click()
+await page.locator('.menu-item', { hasText: 'Open a folder' }).click()
+await page.waitForTimeout(700)
+check('a folder opens', /^PLC$/.test(await text('.ex-title')) && /nFromTwinCAT/.test(await text('.cm-content')))
+await page.locator('.cm-line', { hasText: 'nFromTwinCAT := nFromTwinCAT + 2;' }).click()
+await page.keyboard.press('End')
+await page.keyboard.type(' // two')
+await page.keyboard.press('ControlOrMeta+s')
+await page.waitForTimeout(500)
+const saved = await page.evaluate(async () => {
+  const f = await (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle('PLC')).getDirectoryHandle('POUs')).getFileHandle('MAIN.TcPOU')).getFile()
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await f.arrayBuffer())
+})
+check('saving changes that line in the file and nothing else', saved === '\uFEFF' + tc.replace('+ 2;', '+ 2; // two').replace(/\n/g, '\r\n'), JSON.stringify(saved).slice(0, 300))
+await shot('e2e-folder')
+await page.locator('button[title="Close this folder"]').click()
+await page.waitForTimeout(500)
+check('closing it leads back to the examples', await page.locator('.explorer').isHidden() && (await text('.picker-btn')).length > 0)
+
 check('no errors in the browser console', problems.length === 0, problems.slice(0, 3).join(' | '))
 await browser.close()
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed')

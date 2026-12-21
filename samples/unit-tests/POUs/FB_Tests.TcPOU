@@ -26,7 +26,8 @@ TEST_FINISHED();]]></ST>
       </Implementation>
     </Method>
     <Method Name="Debounce_IgnoresShortPulses" Id="{f1257ca4-0000-4000-8000-000000000024}">
-      <Declaration><![CDATA[METHOD Debounce_IgnoresShortPulses]]></Declaration>
+      <Declaration><![CDATA[// This test needs several cycles: the debounce time has to pass.
+METHOD Debounce_IgnoresShortPulses]]></Declaration>
       <Implementation>
         <ST><![CDATA[TEST('Debounce_IgnoresShortPulses');
 

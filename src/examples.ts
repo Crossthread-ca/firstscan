@@ -4,6 +4,8 @@
 import { batteryScene } from './scenes/battery'
 import { crossingScene } from './scenes/crossing'
 import { motorScene } from './scenes/motor'
+import { ROBOT_KINEMATICS, ROBOT_MAIN, ROBOT_MOVE, ROBOT_PALLET, ROBOT_TYPES } from './robot/program'
+import { robotScene } from './scenes/robot'
 import type { SceneDef } from './scenes/scene'
 import { sorterScene } from './scenes/sorter'
 import { tankScene } from './scenes/tank'
@@ -20,7 +22,7 @@ export interface Example {
   scope: string[]
 }
 
-export const SCENES: SceneDef<any>[] = [crossingScene, sorterScene, tankScene, motorScene, batteryScene]
+export const SCENES: SceneDef<any>[] = [crossingScene, sorterScene, tankScene, motorScene, batteryScene, robotScene]
 export const sceneById = (id: string | undefined) => SCENES.find(s => s.id === id)
 
 const BLINKER = `PROGRAM MAIN
@@ -802,6 +804,15 @@ END_PROGRAM
 `
 
 export const EXAMPLES: Example[] = [
+  {
+    id: 'robot', title: 'Robot cell', blurb: 'Six axes in 3D: kinematics, a smooth path, a moving belt',
+    scene: robotScene,
+    files: [
+      { name: 'MAIN', text: ROBOT_MAIN }, { name: 'FB_RobotKinematics', text: ROBOT_KINEMATICS }, { name: 'FB_ArchMove', text: ROBOT_MOVE },
+      { name: 'F_PalletPose', text: ROBOT_PALLET }, { name: 'Types', text: ROBOT_TYPES },
+    ],
+    scope: ['GVL_IO.fJoint1', 'GVL_IO.fJoint2', 'GVL_IO.fJoint3', 'MAIN.fOverride', 'GVL_IO.bGripper'],
+  },
   {
     id: 'crossing', title: 'Pedestrian crossing', blurb: 'A state machine with CASE and a timer',
     scene: crossingScene,

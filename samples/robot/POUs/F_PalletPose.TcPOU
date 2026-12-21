@@ -1,0 +1,42 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_PalletPose" Id="{f1257ca4-0000-4000-8000-00000000002e}" SpecialFunc="None">
+    <Declaration><![CDATA[// Where box number nBox (0, 1, 2 ...) belongs on the pallet: the pose of the
+// gripper when it lets go. Nine boxes make a layer. Every second layer is
+// turned round, so the boxes hold each other like bricks.
+FUNCTION F_PalletPose : ST_Pose
+VAR_INPUT
+    nBox : INT;
+END_VAR
+VAR CONSTANT
+    PALLET_X   : LREAL := 1250.0;    // middle of the pallet
+    PALLET_TOP : LREAL := 400.0;     // height of its deck
+    BOX_H      : LREAL := 220.0;
+    PITCH      : LREAL := 267.0;     // a box is 400 x 266 mm, plus a hair of air
+END_VAR
+VAR
+    nLayer, nPlace : INT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[nLayer := nBox / 9;
+nPlace := nBox MOD 9;
+
+IF nPlace < 6 THEN                   // three rows of two, lying along X
+    F_PalletPose.fX   := PALLET_X + 200.5 - (nPlace MOD 2) * 401.0;
+    F_PalletPose.fY   := 466.0 - (nPlace / 2) * PITCH;
+    F_PalletPose.fYaw := 0.0;
+ELSE                                 // one row of three, standing along Y
+    F_PalletPose.fX   := PALLET_X + PITCH - (nPlace - 6) * PITCH;
+    F_PalletPose.fY   := -400.0;
+    F_PalletPose.fYaw := 90.0;
+END_IF
+IF nLayer MOD 2 = 1 THEN
+    F_PalletPose.fY := -F_PalletPose.fY;
+END_IF
+F_PalletPose.fZ     := PALLET_TOP + (nLayer + 1) * BOX_H;
+F_PalletPose.fPitch := 90.0;
+F_PalletPose.fRoll  := 0.0;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

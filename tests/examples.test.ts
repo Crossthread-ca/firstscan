@@ -11,6 +11,7 @@ import type { CrossingModel } from '../src/scenes/crossing'
 import type { SorterModel } from '../src/scenes/sorter'
 import type { TankModel } from '../src/scenes/tank'
 import type { BatteryModel } from '../src/scenes/battery'
+import type { RobotModel } from '../src/scenes/robot'
 
 function build(id: string) {
   const ex = exampleById(id)!
@@ -105,6 +106,16 @@ describe('examples', () => {
     expect(model.dryHeat).toBe(false)
     expect(plc.lookup('MAIN.nBatches')!.get()).toBe(1)
     expect(model.goals().map(g => g.done)).toEqual([true, true, true, true])
+  })
+
+  it('the robot fills a pallet, stops for a person and drops nothing', () => {
+    const { model, plc } = simulate<RobotModel>('robot', 95, (m, t) => {
+      m.startPressed = (t > 1 && t < 1.3) || (t > 24 && t < 24.3)
+      m.inside = t > 20 && t < 23
+    })
+    expect(model.goals().filter(g => !g.done)).toEqual([])
+    expect([model.dropped, model.missed, model.crash]).toEqual([0, 0, ''])
+    expect(Number(plc.lookup('MAIN.nTotal')!.get())).toBeGreaterThan(18)
   })
 
   it('the pump station cycles the drum, alternates the pumps and survives a trip', () => {

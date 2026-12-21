@@ -3,7 +3,7 @@
 
 import { Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
 import {
-  Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap,
+  Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap,
   lineNumbers, type DecorationSet,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -79,6 +79,37 @@ const stLanguage = StreamLanguage.define<StState>({
   },
   languageData: { commentTokens: { line: '//', block: { open: '(*', close: '*)' } }, indentOnInput: /^\s*(?:end_\w+|else|elsif|until)$/i },
 })
+
+const SYSML_WORDS = new Set(('package import private public protected part attribute port item def in out inout ref enum state entry do exit then ' +
+  'accept when after at via if else first action assign perform send to requirement subject assume require constraint satisfy ' +
+  'by assert connect bind interface connection doc comment abstract redefines subsets specializes and or not xor implies loop until while for return').split(' '))
+const SYSML_TYPES = new Set('Boolean Integer Natural Positive Real Rational String'.split(' '))
+/** SysML v2, for projects made from a model. */
+const sysmlLanguage = StreamLanguage.define<{ comment: boolean; level: number }>({
+  name: 'sysml',
+  startState: () => ({ comment: false, level: 0 }),
+  token(stream, state) {
+    if (state.comment) {
+      while (!stream.eol()) { if (stream.match('*/')) { state.comment = false; break } stream.next() }
+      return 'comment'
+    }
+    if (stream.eatSpace()) return null
+    if (stream.match('//')) { stream.skipToEnd(); return 'comment' }
+    if (stream.match('/*')) { state.comment = true; return 'comment' }
+    if (stream.match(/^"(?:\\.|[^"\\])*"?/)) return 'string'
+    if (stream.match(/^'(?:\\.|[^'\\])*'?/)) return 'variableName'
+    if (stream.match(/^\d+(?:\.\d+)?(?:e[+-]?\d+)?/i)) return 'number'
+    const w = (stream.match(/^[a-z_]\w*/i) as RegExpMatchArray | null)?.[0]
+    if (w) return w === 'true' || w === 'false' ? 'atom' : SYSML_WORDS.has(w) ? 'keyword' : SYSML_TYPES.has(w) ? 'typeName' : 'variableName'
+    const c = stream.next()
+    if (c === '{') state.level++
+    else if (c === '}') state.level = Math.max(0, state.level - 1)
+    return null
+  },
+  indent: (state, after, cx) => Math.max(0, state.level - (/^\s*\}/.test(after) ? 1 : 0)) * cx.unit,
+  languageData: { commentTokens: { line: '//', block: { open: '/*', close: '*/' } }, indentOnInput: /^\s*\}$/ },
+})
+const isModel = (fileId: string) => fileId.endsWith('.sysml')
 
 const highlight = HighlightStyle.define([
   { tag: t.keyword, class: 'tk-kw' },
@@ -166,6 +197,12 @@ export interface EditorOptions {
   names: (fileId: string) => NameInfo[]
   /** Members after "chain." in the open file. */
   members: (fileId: string, chain: string) => NameInfo[]
+  /** Go to where the name at a position is declared (F12, or a click with Ctrl or Cmd). */
+  definition?: (fileId: string, pos: number) => void
+  /** List every place the name at a position is used (Shift+F12). */
+  uses?: (fileId: string, pos: number) => void
+  /** What to show when the mouse rests on a name: its declaration, and where that is. */
+  hover?: (fileId: string, pos: number) => { from: number; to: number; code: string; where: string } | null
 }
 
 export interface EditorApi {
@@ -189,6 +226,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorAp
   let swapping = false
 
   const complete = (cx: CompletionContext): CompletionResult | null => {
+    if (isModel(currentId)) return null
     const line = cx.state.doc.lineAt(cx.pos)
     const before = line.text.slice(0, cx.pos - line.from)
     if (/\/\/|\(\*/.test(before) && !/\*\)/.test(before.slice(before.lastIndexOf('(*')))) { if (/\/\//.test(before)) return null }
@@ -220,17 +258,42 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorAp
     bracketMatching(),
     closeBrackets(),
     highlightSelectionMatches(),
-    stLanguage,
     syntaxHighlighting(highlight),
     autocompletion({ override: [complete], icons: false }),
     lintGutter(),
     inlineField,
     faultField,
+    keymap.of([
+      { key: 'F12', preventDefault: true, run: v => { opts.definition?.(currentId, v.state.selection.main.head); return true } },
+      { key: 'Shift-F12', preventDefault: true, run: v => { opts.uses?.(currentId, v.state.selection.main.head); return true } },
+    ]),
+    EditorView.domEventHandlers({
+      mousedown(e, v) {
+        if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || !opts.definition) return false
+        const pos = v.posAtCoords({ x: e.clientX, y: e.clientY })
+        if (pos === null) return false
+        e.preventDefault()
+        opts.definition(currentId, pos)
+        return true
+      },
+    }),
+    hoverTooltip((v, pos) => {
+      const r = opts.hover?.(currentId, pos)
+      if (!r || v.state.doc.length < r.to) return null
+      return { pos: r.from, end: r.to, above: true, create: () => {
+        const dom = document.createElement('div'), code = document.createElement('div'), where = document.createElement('div')
+        dom.className = 'def-tip'; code.className = 'def-code'; where.className = 'def-where'
+        code.textContent = r.code; where.textContent = r.where
+        dom.append(code, where)
+        return { dom }
+      } }
+    }, { hoverTime: 450 }),
     keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
     EditorView.updateListener.of(u => { if (u.docChanged && !swapping) opts.onChange(currentId, u.state.doc.toString()) }),
-    EditorView.contentAttributes.of({ 'aria-label': 'Structured Text code', spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
+    EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
   ]
-  const make = (text: string, ro: boolean) => EditorState.create({ doc: text, extensions: [...base, readOnly.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)])] })
+  const make = (text: string, ro: boolean, id = '') => EditorState.create({ doc: text, extensions: [...base, isModel(id) ? sysmlLanguage : stLanguage,
+    EditorView.contentAttributes.of({ 'aria-label': isModel(id) ? 'SysML v2 model' : 'Structured Text code' }), readOnly.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)])] })
 
   const view = new EditorView({ parent, state: make('', false) })
 
@@ -239,7 +302,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorAp
     open(fileId, text, ro) {
       if (currentId) states.set(currentId, view.state)
       let st = states.get(fileId)
-      if (!st || st.doc.toString() !== text) st = make(text, ro)
+      if (!st || st.doc.toString() !== text) st = make(text, ro, fileId)
       swapping = true
       view.setState(st)
       view.dispatch({ effects: readOnly.reconfigure([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)]) })

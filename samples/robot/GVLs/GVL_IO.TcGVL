@@ -1,0 +1,38 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_IO" Id="{f1257ca4-0000-4000-8000-000000000032}">
+    <Declaration><![CDATA[// Inputs and outputs of the robot cell.
+VAR_GLOBAL
+    // operator
+    bStart        AT %I* : BOOL;    // green button
+    bStop         AT %I* : BOOL;    // red button, wired so that FALSE means "stop"
+    bCurtainClear AT %I* : BOOL;    // light curtain: FALSE when somebody steps through
+
+    // belt and camera
+    nEncoder      AT %I* : UDINT;   // belt encoder: 10 counts per mm
+    bCameraBox    AT %I* : BOOL;    // a box is right under the camera
+    fCameraY      AT %I* : LREAL;   // how far it lies off the middle of the belt, mm
+    fCameraAngle  AT %I* : LREAL;   // how far it is turned, degrees
+
+    // robot and pallet
+    bDrivesOk     AT %I* : BOOL;    // FALSE after a collision
+    bVacuumOk     AT %I* : BOOL;    // the gripper holds something
+    bPalletReady  AT %I* : BOOL;    // a pallet stands in its place
+
+    bDrivesOn     AT %Q* : BOOL;    // releases the brakes: the joints follow the angles below
+    fJoint1       AT %Q* : LREAL;   // degrees: turns the whole arm
+    fJoint2       AT %Q* : LREAL;   // shoulder
+    fJoint3       AT %Q* : LREAL;   // elbow
+    fJoint4       AT %Q* : LREAL;   // rolls the forearm
+    fJoint5       AT %Q* : LREAL;   // bends the wrist
+    fJoint6       AT %Q* : LREAL;   // turns the gripper
+    bGripper      AT %Q* : BOOL;    // vacuum on
+    bBelt         AT %Q* : BOOL;    // belt motor
+    bPalletAway   AT %Q* : BOOL;    // sends the full pallet away; an empty one comes back
+    bLampGreen    AT %Q* : BOOL;    // stack light
+    bLampYellow   AT %Q* : BOOL;
+    bLampRed      AT %Q* : BOOL;
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

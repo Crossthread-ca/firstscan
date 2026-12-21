@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_Box" Id="{f1257ca4-0000-4000-8000-000000000030}">
+    <Declaration><![CDATA[TYPE ST_Box :
+STRUCT
+    nEncoder : UDINT;          // belt encoder at that moment
+    fY       : LREAL;          // mm off the middle of the belt
+    fAngle   : LREAL;          // degrees
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

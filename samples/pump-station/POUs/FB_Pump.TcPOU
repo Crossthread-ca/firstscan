@@ -22,18 +22,7 @@ ELSE
     fFlow := MAX(fFlow - fFlowMax * 0.05, 0.0);
 END_IF]]></ST>
     </Implementation>
-    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-00000000001d}">
-      <Declaration><![CDATA[PROPERTY Hours : REAL]]></Declaration>
-      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-00000000001e}">
-        <Declaration><![CDATA[VAR
-END_VAR
-]]></Declaration>
-        <Implementation>
-          <ST><![CDATA[Hours := LREAL_TO_REAL(_fSeconds / 3600.0);]]></ST>
-        </Implementation>
-      </Get>
-    </Property>
-    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000001f}">
+    <Method Name="Switch" Id="{f1257ca4-0000-4000-8000-00000000001d}">
       <Declaration><![CDATA[METHOD Switch
 VAR_INPUT
     bOn : BOOL;
@@ -42,5 +31,16 @@ END_VAR]]></Declaration>
         <ST><![CDATA[bRunning := bOn;]]></ST>
       </Implementation>
     </Method>
+    <Property Name="Hours" Id="{f1257ca4-0000-4000-8000-00000000001e}">
+      <Declaration><![CDATA[PROPERTY Hours : REAL]]></Declaration>
+      <Get Name="Get" Id="{f1257ca4-0000-4000-8000-00000000001f}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[Hours := LREAL_TO_REAL(_fSeconds / 3600.0);]]></ST>
+        </Implementation>
+      </Get>
+    </Property>
   </POU>
 </TcPlcObject>

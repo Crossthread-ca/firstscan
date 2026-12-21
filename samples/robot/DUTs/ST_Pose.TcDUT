@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_Pose" Id="{f1257ca4-0000-4000-8000-00000000002f}">
+    <Declaration><![CDATA[TYPE ST_Pose :
+STRUCT
+    fX     : LREAL;            // mm
+    fY     : LREAL;            // mm
+    fZ     : LREAL;            // mm above the floor
+    fYaw   : LREAL;            // degrees, turned about the vertical
+    fPitch : LREAL := 90.0;    // degrees below level: 90 points straight down
+    fRoll  : LREAL;            // degrees, turned about its own axis
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

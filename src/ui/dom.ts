@@ -64,6 +64,11 @@ export const ICON = {
   book: ico('<path d="M4 4.5h5a2 2 0 0 1 2 2V16a2 2 0 0 0-2-1.5H4zM16 4.5h-5a2 2 0 0 0-2 2"/><path d="M16 4.5v10h-3"/>'),
   trash: ico('<path d="M4.5 6h11M8 6V4.5h4V6M6 6l.7 10h6.6L14 6"/>'),
   flag: ico('<path d="M5 17V3.5M5 4h9l-1.8 3L14 10H5"/>'),
+  folder: ico('<path d="M3 15.5v-11h4.6l1.8 2H17v9z"/>'),
+  save: ico('<path d="M4 4h9.5L16 6.5V16H4zM7 4v4h5V4M7 16v-4.5h6V16"/>'),
+  search: ico('<circle cx="9" cy="9" r="5"/><path d="M12.8 12.8L16.5 16.5"/>'),
+  pencil: ico('<path d="M4.5 15.5l.6-3L13 4.6l2.4 2.4-7.9 7.9z"/>'),
+  files: ico('<path d="M7 3.5h5l3.5 3.5v7H7z"/><path d="M4.5 6.5v10H12"/>'),
   info: ico('<circle cx="10" cy="10" r="7"/><path d="M10 9.2v4.3M10 6.6v.1"/>'),
 }
 export const icon = (name: keyof typeof ICON, cls = '') => h('span', { class: 'ico ' + cls, html: ICON[name] })
